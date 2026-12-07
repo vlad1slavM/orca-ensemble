@@ -534,6 +534,7 @@ export const STRINGS = {
     "teams": "Teams"
    },
    "noSession": "No team session in this workspace yet.",
+   "autoLeadHint": "Open any chat in this workspace and write your request there: chats in team workspaces become the team's lead automatically.",
    "otherSessions": "Other sessions",
    "showEnded": "Show ended",
    "ended": "ended",

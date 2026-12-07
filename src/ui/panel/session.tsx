@@ -168,7 +168,7 @@ function RunSection({ lead }: { lead: LeadView }) {
   );
 }
 
-export function SessionTab({ state, selected, onSelect, onStart, refresh }: { state: AppState; selected: string | null; onSelect(terminalId: string): void; onStart(): void; refresh(): void }) {
+export function SessionTab({ state, selected, onSelect, refresh }: { state: AppState; selected: string | null; onSelect(terminalId: string): void; refresh(): void }) {
   const now = useNow(10_000);
   const [showEnded, setShowEnded] = useState(false);
   const focusedPath = state.focused?.path ?? null;
@@ -179,7 +179,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
     return (
       <div className="stack">
         <Empty icon="users">{t("app.noSession")}</Empty>
-        <Button variant="primary" icon="play" block onClick={onStart}>{t("app.start.title")}</Button>
+        <Empty icon="info">{t("app.autoLeadHint")}</Empty>
       </div>
     );
   }

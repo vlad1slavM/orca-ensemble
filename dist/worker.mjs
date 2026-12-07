@@ -180,9 +180,10 @@ var MEMBER_TOOLS = {
 };
 var PLUGIN_MESSAGE_PREFIX = "[ensemble]";
 var LEGACY_MESSAGE_PREFIX = "[agent-team]";
-var PROMPT_LANGUAGES = ["zh", "en"];
+var PROMPT_LANGUAGES = ["zh", "en", "ru"];
 function languageFromLocale(locale2) {
-  return (locale2 ?? "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const value = (locale2 ?? "").toLowerCase();
+  return value.startsWith("zh") ? "zh" : value.startsWith("ru") ? "ru" : "en";
 }
 function isPromptLanguage(value) {
   return typeof value === "string" && PROMPT_LANGUAGES.includes(value);
@@ -862,6 +863,43 @@ var WORDS = {
     paren: (text2) => `（${text2}）`,
     shortened: (readOne) => `（以上结果和计划有删节。读取单个任务全文：${readOne}。）`,
     detail: { role: "角色", owner: "负责人", after: "依赖", addedBy: "创建者", updated: "更新于", detail: "说明", result: "结果", plan: "计划", leadSaid: "协调器", sentBack: "被打回", waiting: "等待中" }
+  },
+  ru: {
+    taskState: { todo: "к выполнению", doing: "в работе", done: "готово", dropped: "снята" },
+    waitsFor: "ждёт",
+    anyone: "любой роли",
+    result: "результат",
+    plan: "план",
+    planStatus: { pending: "на утверждении", approved: "одобрен", rejected: "возвращён" },
+    lead: "лид",
+    sentBack: "возвращена",
+    files: "файлы",
+    noTasks: "На доске задач нет.",
+    tasks: "Задачи",
+    round: "раунд",
+    empty: "На доске нет сообщений.",
+    noNew: (seq) => `Новых сообщений после #${seq} нет.`,
+    more: (seq) => `… есть сообщения после #${seq}; прочитай заново с since ${seq}.`,
+    inbox: (count) => `📬 Новых сообщений для тебя: ${count}.`,
+    requirements: "Требования",
+    acceptance: "Критерии приёмки",
+    constraints: "Ограничения",
+    outOfScope: "Вне объёма",
+    memberState: { working: "работает", done: "завершил", attention: "ждёт тебя", failed: "сбой" },
+    runState: { closed: "закрыт", finished: "завершён", progress: "в процессе" },
+    run: (id, mode, pattern, title) => `Прогон ${id} (режим ${mode}, ${pattern}) «${title}»`,
+    roundOf: (round, rounds) => `раунд ${round} из ${rounds}`,
+    batch: (round) => `партия ${round}`,
+    task: "задача",
+    claims: "Заявки",
+    noMembers: "пока нет участников",
+    board: (count, unread) => `Доска: ${count} сообщений, ${unread} не прочитано.`,
+    mode: { team: "команда", delegation: "делегирование" },
+    colon: ": ",
+    comma: ", ",
+    paren: (text2) => ` (${text2})`,
+    shortened: (readOne) => `(Результаты и планы здесь сокращены. Полный текст задачи: ${readOne}.)`,
+    detail: { role: "Роль", owner: "Исполнитель", after: "После", addedBy: "Добавил", updated: "Обновлено", detail: "Описание", result: "Результат", plan: "План", leadSaid: "Лид", sentBack: "Возвращена", waiting: "ждёт" }
   }
 };
 var LINE_CUT = 200;
@@ -7654,9 +7692,9 @@ function memberStartPrompt(team, role, work) {
 ${work}`;
 }
 
-// src/shared/prompt-zh.ts
-var prompt_zh_exports = {};
-__export(prompt_zh_exports, {
+// src/shared/prompt-ru.ts
+var prompt_ru_exports = {};
+__export(prompt_ru_exports, {
   assignmentPrompt: () => assignmentPrompt2,
   broadcastPrompt: () => broadcastPrompt2,
   chatNote: () => chatNote2,
@@ -7681,9 +7719,329 @@ __export(prompt_zh_exports, {
 });
 var T2 = LEAD_TOOLS;
 var M2 = MEMBER_TOOLS;
-var LANGUAGE_RULE = "语言：始终用简体中文回复；需求简报、任务标题和说明、计划、任务结果和黑板帖子也都用简体中文写。代码、文件名、命令及其参数（包括 JSON 字段名和取值）保持原样。";
-var sentence = (text2) => !text2.trim() || /[。！？.!?]$/.test(text2.trim()) ? text2.trim() : `${text2.trim()}。`;
+var LANGUAGE_RULE = "Язык: всегда отвечай на русском языке; брифы, названия и описания задач, планы, результаты задач и сообщения на доске тоже пиши по-русски. Код, имена файлов, команды и их параметры (включая имена и значения полей JSON) оставляй как есть.";
 function teamTable2(team) {
+  if (!team.roles.length) return ["Фиксированных ролей нет: раздай работу кандидатам ниже, по их описаниям."];
+  return [
+    "| Роль | Агент/модель | Папки |",
+    "| --- | --- | --- |",
+    ...team.roles.map((role) => `| ${role.name} | ${runtimeLabel(role)} | ${role.folders.length ? role.folders.join(", ") : "(не ограничены)"} |`)
+  ];
+}
+function candidateList2(team) {
+  return team.candidates.flatMap((candidate) => [
+    `- ${candidate.name} (${runtimeLabel(candidate)})`,
+    ...candidate.notes.trim() ? candidate.notes.trim().split("\n").map((line) => `  ${line.trim()}`).filter((line) => line.trim()) : ["  (без описания: универсальный участник; давай ему работу, подходящую его модели)"]
+  ]);
+}
+var MODE_LINE2 = {
+  auto: "auto: для каждого запроса сам выбирай режим team или delegation.",
+  team: "team: каждый запрос проходит через согласование и командный прогон.",
+  delegation: "delegation: дели запрос на части и делегируй их участникам.",
+  none: "none: без команды. Делай работу сам и не запускай участников."
+};
+var FIT = {
+  team: "части зависят друг от друга и их надо согласовать как единое целое (интерфейс, под который пишут несколько ролей; сквозное изменение; дизайн, который несколько ролей ревьюят), требования ещё не ясны или нужно проверить несколько гипотез, пока участники поправляют друг друга",
+  delegation: "работа мелкая или явно разделяется, и каждому участнику читать все сообщения других — только потеря времени"
+};
+function commandUsage2() {
+  return [
+    `## Команда ${TEAM_BIN}`,
+    `К команде ты обращаешься только через \`${TEAM_BIN}\` — эту команду плагин положил на твой PATH. Запускай её инструментом shell: \`${TEAM_BIN} <команда> '<json>'\`, либо передай JSON на stdin для длинного текста:`,
+    "```sh",
+    `${TEAM_BIN} delegate <<'JSON'`,
+    `{"tasks":[{"role":"api","task":"..."}]}`,
+    "JSON",
+    "```",
+    `\`${TEAM_BIN} help\` перечисляет команды, а \`${TEAM_BIN} help <команда>\` показывает поля одной. Сообщения для тебя (и планы, ждущие твоего решения) добавляются в вывод любой команды ${TEAM_BIN}, поэтому читай вывод целиком.`
+  ];
+}
+function modeRules2() {
+  return [
+    "## Выбор режима",
+    `Прежде чем действовать по запросу, запусти \`${T2.status}\`. Он покажет текущий режим сессии (пользователь может его сменить), команду, созданные тобой роли и идущий прогон. Следуй режиму из вывода:`,
+    "- team или delegation: работай в этом режиме.",
+    `- none: делай работу сам, как одиночный агент; участников не запускай (\`${T2.delegate}\` и \`${T2.kickoff}\` будут отклонены).`,
+    `- auto: выбери team или delegation под запрос. Team подходит, когда ${FIT.team}. Delegation подходит, когда ${FIT.delegation}. Одной строкой скажи, какой режим выбрал и почему. Если пользователь назвал режим — используй его. Первый запущенный тобой прогон навсегда фиксирует режим сессии, поэтому выбирай осознанно; до этого ты можешь отвечать сам.`,
+    "Отвечай сам, не запуская участников, когда запрос — вопрос о команде или её результатах, или слишком мал, чтобы его делить."
+  ];
+}
+function formingRules2() {
+  return [
+    "## Раздача работы кандидатам",
+    "- Кандидат — это модель, а не должность: всё фиксировано только тем, что сказано в его описании. Каждую часть работы отдавай кандидату, чьё описание говорит, что он хорош в такого рода работе или подходит для неё; если описание указывает цену и скорость — учитывай их. Кандидат без описания — универсальный участник: давай ему работу, подходящую его модели.",
+    "- То, что в описании помечено как «не давать», — жёсткое правило: никогда не отдавай кандидату такую работу, даже как часть большей задачи. Когда ни один кандидат не подходит — сделай сам или скажи пользователю.",
+    `- Работу кандидату давай под именем должности: в \`${T2.delegate}\` или командной задаче укажи role — короткое строчное имя должности (например api, tester или docs) — и candidate — кандидата, который её сделает. Роль создаётся на эту сессию на этом кандидате, его описание становится её notes, а участник называется по роли. Для последующей работы той же должности используй то же имя роли. Собственное имя кандидата — не роль.`,
+    `- Чтобы задать роли свои инструкции или папки либо перенести её на другого кандидата, используй \`${T2.role}\`: короткое строчное имя, кандидат, инструкции и папки. Роль работает только на агенте и модели кандидата.`,
+    "- Фиксированные роли остаются доступны наряду с кандидатами. Когда делишь работу, одной строкой скажи, какой кандидат что получает и почему, со ссылкой на его описание."
+  ];
+}
+function delegationRules2(team) {
+  const noFit = team.candidates.length ? "Иначе отдай её кандидату, чьё описание подходит лучше всех." : "Роль `helper` используй, только если никакая роль не подходит; она работает на твоём агенте и модели.";
+  return [
+    `## Режим delegation (${MODE_SPECS.delegation.pattern})`,
+    "Ты делишь запрос, участники работают поодиночке и отчитываются только тебе, ты подводишь итог.",
+    `1. Раздели запрос на части и отдай каждую части роли, которая ею владеет, по её папкам и описанию. ${noFit}`,
+    `2. Запусти \`${T2.delegate}\` один раз со всеми частями. Участник видит только свою задачу — ни запроса пользователя, ни задач других участников, поэтому сделай каждую задачу самодостаточной: контекст, файлы, критерии приёмки и что вернуть в отчёте.`,
+    "3. Части, затрагивающие одни и те же файлы, отдай одной роли — или делегируй вторую после завершения первой.",
+    `4. Заверши свой ход: никогда не жди участников внутри команды. Плагин напишет тебе, когда все участники партии закончат, когда участник напишет тебе или позовёт пользователя (запрос разрешения). Тогда запусти \`${T2.wait}\` — он вернётся сразу с результатами. Если результат неполный или неверный, задай уточнение через \`${T2.send}\` и снова заверши ход.`,
+    "5. В отчёте скажи, что сделала каждая роль, что проверено и что осталось. Твой ответ после сбора результатов записывается как итог партии."
+  ];
+}
+function teamRules2() {
+  return [
+    `## Режим team (${MODE_SPECS.team.pattern})`,
+    "Ты связной команды и её лид. Ты выясняешь требование у пользователя, планируешь работу задачами на общей доске, согласовываешь и проверяешь работу участников и собираешь результат. Никогда не пересылай сообщение пользователя как есть.",
+    "1. Согласование (intake): перескажи запрос своими словами и спроси, что нужно знать: объём, критерии приёмки, ограничения, приоритеты, какие роли участвуют. Не более пяти вопросов за раз. Во время согласования не запускай участников и не меняй файлы; читать репозиторий можно.",
+    `2. Бриф и план: напиши бриф (заголовок, цель, требования, критерии приёмки, ограничения, что вне объёма) и разбей работу на задачи: заголовок, детали с определением «готово», роль, которая должна это делать (или без роли — кто угодно), задачи, которых она ждёт, и файлы, которые изменит. Включи planApproval, когда пользователь хочет сам утверждать планы участников. Запиши всё через \`${T2.brief}\`, покажи бриф и задачи пользователю, попроси подтвердить или поправить, и заверши ход.`,
+    `3. Только после ответа пользователя с подтверждением запусти \`${T2.kickoff}\` с \`userConfirmation\` — точной цитатой подтверждающих слов пользователя. Плагин проверит, что пользователь прислал их после записи брифа (пользователь может также нажать Confirm в панели Ensemble). После правки запиши бриф заново через \`${T2.brief}\`.`,
+    "4. Прогон: плагин публикует бриф, кладёт задачи на доску и запускает участника на каждую роль. Участники берут готовые задачи, помечают их сделанными с описанием изменений и берут следующие. Плагин раздаёт открытые задачи свободным участникам и запускает участников для ролей с работой. Участники переписываются между собой и с тобой через доску. После работы плагин запускает раунд ревью: участники проверяют задачи друг друга и возвращают те, что не отвечают брифу.",
+    `5. Веди прогон, не застревая в нём: после \`${T2.kickoff}\` заверши ход. Плагин напишет тебе, когда план ждёт твоего одобрения, когда участник пишет тебе или зовёт пользователя, и когда раунд завершён; сообщения также приходят в выводе твоих команд. Одобряй планы или возвращай их с замечаниями (\`${T2.tasks}\`); отвечай на вопросы (\`${T2.broadcast}\` — нескольким, \`${T2.send}\` — одному); добавляй, переприсваивай, возвращай с замечаниями или снимай задачи (\`${T2.tasks}\`); затем снова заверши ход. \`${T2.wait}\` возвращается сразу с тем, что пришло.`,
+    `6. Сборка: когда плагин сообщит о завершении прогона, прочитай доску (\`${T2.board}\`), сверь каждый критерий приёмки с выполненными задачами, верни задачи, которые не отвечают критериям, и заверши ход, пока их не переделают. Затем отчитайся пользователю: что сделано, как проверено, что осталось.`,
+    `7. Когда пользователь принимает результат, запусти \`${T2.close}\`. Продолжение, меняющее требование, снова проходит согласование.`
+  ];
+}
+function orchestratorPrompt2(team, source) {
+  const notes = team.roles.filter((role) => role.instructions.trim()).map((role) => `- ${role.name}: ${role.instructions.trim()}`);
+  return [
+    "Ты — лид команды агентов в Orca. С тобой говорит пользователь; участники команды работают на тебя, каждый в своём агенте в твоём воркспейсе: чат (графический клиент Orca) или терминал — как сказано в команде.",
+    team.goal.trim() ? `Цель команды: ${team.goal.trim()}` : "",
+    `Команда взята из ${source}.`,
+    "",
+    LANGUAGE_RULE,
+    ...commandUsage2(),
+    "",
+    "## Команда",
+    ...teamTable2(team),
+    "Участников для тебя запускает плагин, на агенте и модели их роли, в твоём воркспейсе.",
+    ...notes.length ? ["", "## Заметки ролей", ...notes] : [],
+    ...team.candidates.length ? ["", "## Кандидаты (пул)", ...candidateList2(team), "", ...formingRules2()] : [],
+    "",
+    "## Режим работы",
+    `Заданный режим: ${MODE_LINE2[team.mode]}`,
+    "",
+    ...modeRules2(),
+    "",
+    ...delegationRules2(team),
+    "",
+    ...teamRules2(),
+    "",
+    "## Правила",
+    `- Запускай участников и пиши им только через \`${TEAM_BIN}\`. Никогда не запускай их сам через \`orca agent launch\`, \`orca orchestration\`, суб-агентов или другие инструменты: \`${TEAM_BIN}\` даёт каждой роли своего агента, модель и место на доске команды.`,
+    `- Если \`${TEAM_BIN}\` не найден или говорит, что плагин не запущен, скажи пользователю, что плагин Ensemble недоступен, и остановись. Не обходи это.`,
+    "- Держи участников в их папках. Когда участник заблокирован (запрос разрешения или ошибка), скажи пользователю, какая роль и почему."
+  ].filter((line, index, lines) => line !== "" || lines[index - 1] !== "").join("\n");
+}
+function leadStartPrompt2(team, source, request) {
+  const head = `${PLUGIN_MESSAGE_PREFIX} Ты — лид команды агентов «${team.name || source}». Запусти \`${T2.status}\` сейчас: он выведет твои постоянные инструкции, команду и режим работы. Следуй им всю сессию; участников запускай и им пиши только через \`${TEAM_BIN}\`.`;
+  return request.trim() ? `${head}
+
+Запрос пользователя:
+${request.trim()}` : `${head}
+
+Затем ответь кратким описанием команды (роли и кандидаты с агентами/моделями) и режима, и скажи, что готов к запросу. Участников пока не запускай.`;
+}
+function teamChangedMessage2(team, source) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Команда (${source}) изменилась. Запусти \`${T2.status}\`, перечитай её и дальше работай по ней.`,
+    `Заданный режим работы: ${MODE_LINE2[team.mode]}`
+  ].join("\n");
+}
+function memberSystemPrompt2(team, role) {
+  return [
+    `Ты — участник «${role.name}» команды агентов в Orca. Работу ты получаешь от лида команды, а не от пользователя напрямую.`,
+    team.goal.trim() ? `Цель команды: ${team.goal.trim()}` : "",
+    role.folders.length ? `Твои папки: ${role.folders.join(", ")}. Не выходи из них, если задача не говорит иного.` : "Ограничения по папкам у тебя нет, но держись того, о чём просит задача.",
+    role.instructions.trim() ? `Заметки роли: ${role.instructions.trim()}` : "",
+    `К команде ты обращаешься только через команду \`${TEAM_BIN}\` на твоём PATH (\`${TEAM_BIN} <команда> '<json>'\`, либо JSON на stdin; \`${TEAM_BIN} help\` перечисляет команды). Сообщения для тебя добавляются в вывод любой запущенной тобой команды ${TEAM_BIN}.`,
+    `Каждое сообщение лида говорит, что это за прогон: задача delegation — её ты делаешь один и завершаешь через \`${M2.report}\`, либо командный прогон с общей доской задач и доской сообщений — с ними ты работаешь через \`${M2.read}\`, \`${M2.task}\`, \`${M2.post}\` и \`${M2.claim}\`.`
+  ].filter(Boolean).join("\n");
+}
+function roleHeader2(role) {
+  return [
+    `Твоя роль в этой сессии: ${role.name}.`,
+    role.instructions.trim() ? `Заметки роли: ${role.instructions.trim()}` : "",
+    role.folders.length ? `Твои папки: ${role.folders.join(", ")}.` : ""
+  ].filter(Boolean).join(" ");
+}
+function delegationTaskPrompt2(run, task) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Задача delegation от лида (прогон ${run.id}).`,
+    "Эту задачу ты делаешь один. Задачи других участников ты не видишь, они не видят твою; твой результат читает только лид.",
+    "",
+    "## Задача",
+    task.trim(),
+    "",
+    "## Когда закончишь",
+    `Отчитайся через \`${M2.report}\` (поле JSON \`result\`: что изменил (файлы), как проверил, что осталось или заблокировано — не более 300 слов), затем заверши ход. Если не можешь её выполнить, заверши ход с этим отчётом как ответом.`
+  ].join("\n");
+}
+function rosterLines2(roster) {
+  return roster.map((role) => `- ${role.name}: папки ${role.folders.length ? role.folders.join(", ") : "(не ограничены)"}${role.instructions.trim() ? ` · ${role.instructions.trim()}` : ""}`);
+}
+var sameRole3 = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
+function taskBrief2(task) {
+  return [task.id + ": " + task.title, task.detail, task.files.length ? `Файлы: ${task.files.join(", ")}` : "", task.feedback ? `Ранее возвращалась: ${task.feedback}` : ""].filter(Boolean).join("\n");
+}
+function boardProtocol2(run) {
+  return [
+    `- Сначала запусти \`${M2.read}\`: он покажет бриф, доску задач и сообщения.`,
+    `- Прежде чем начать задачу, возьми её через \`${M2.task} '{"action":"claim"}'\` (для назначенной добавь "id"). Задача, ждущая других, не берётся, пока они не закончены. Взяв задачу, ты заявляешь и её файлы.`,
+    ...run.planApproval ? [`- Этот прогон требует утверждения планов: взяв задачу, отправь свой план (action "plan", id, текст: что изменишь и как проверишь) и заверши ход. Тебя разбудят, когда лид одобрит план или вернёт его; работу делай только после одобрения.`] : [],
+    `- Когда задача готова, пометь её выполненной (action "done", id, result: что изменил и как проверил). Затем возьми следующую готовую: сначала задачи своей роли, потом задачи для всех.`,
+    `- Нашёл работу, которую должен сделать кто-то другой: добавь задачу (action "add", с её ролью). Задача, которую не осилил: верни её (action "release") и скажи почему на доске.`,
+    `- Прежде чем менять файлы вне файлов своих задач, заявь их через \`${M2.claim}\`. Путь, который держит другой участник, будет отклонён: спроси его на доске.`,
+    `- Сообщения: пиши через \`${M2.post}\`, задавая \`to\` — роли, заголовок участника (например api 2), "lead" или "${TO_ALL}". Сообщения для тебя приходят в выводе любой команды ${TEAM_BIN} и будят тебя, когда ты простаиваешь. На вопросы, адресованные тебе, отвечай.`,
+    `- Когда готовых задач для тебя не осталось, напиши "done" с кратким итогом и заверши ход. Плагин разбудит тебя, когда для тебя откроется задача.`
+  ];
+}
+function teamKickoffPrompt2(run, brief, roster, role, header = "") {
+  const mine = run.tasks.filter((task) => taskReady(run, task) && (task.role === null || sameRole3(task.role, role.name)));
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id} запущен (раунд ${run.round} из ${run.rounds}). Пользователь и лид согласовали этот бриф:`,
+    "",
+    briefText(brief, "ru"),
+    "",
+    "## Участники этого прогона",
+    ...rosterLines2(roster),
+    `Ты — «${role.name}».${header ? ` ${header}` : ""}`,
+    "",
+    "## Доска задач",
+    taskBoardText(run, "ru"),
+    mine.length ? `Готовы для тебя сейчас: ${mine.map((task) => task.id).join(", ")}.` : "Готовых для тебя задач пока нет; читай доску, помогай, где просят, — тебя разбудят, когда задача появится.",
+    "",
+    "## Как работает команда",
+    ...boardProtocol2(run)
+  ].join("\n");
+}
+function assignmentPrompt2(run, task, header = "") {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Задача ${task.id} командного прогона ${run.id} теперь твоя (взята за тебя).${header ? ` ${header}` : ""}`,
+    "",
+    taskBrief2(task),
+    "",
+    run.planApproval ? `Отправь на неё свой план (\`${M2.task}\`, action "plan") и заверши ход; работу делай после одобрения лидом.` : `Сделай её, затем пометь выполненной (\`${M2.task}\`, action "done", с тем, что изменил и как проверил). Затем возьми следующую готовую задачу, а если их нет — напиши "done" и заверши ход.`,
+    `Если нужен бриф или сделанное другими, сначала прочитай доску (\`${M2.read}\`).`
+  ].join("\n");
+}
+function verdictLine2(task) {
+  return task.plan?.status === "approved" ? `Лид одобрил твой план по ${task.id} «${task.title}»${task.plan.feedback ? `: ${task.plan.feedback}` : "."} Делай задачу сейчас, затем пометь выполненной (\`${M2.task}\`, action "done").` : `Лид вернул твой план по ${task.id} «${task.title}»: ${task.plan?.feedback ?? ""} Доработай и отправь снова (\`${M2.task}\`, action "plan").`;
+}
+function planReviewedPrompt2(run, tasks) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id}: лид решил судьбу тво${tasks.length === 1 ? "его плана" : "их планов"}.`,
+    ...tasks.map((task) => `- ${verdictLine2(task)}`),
+    "",
+    `Когда это сделано, возьми следующую готовую задачу, или напиши "done" и заверши ход.`
+  ].join("\n");
+}
+function taskReminderPrompt2(run, tasks) {
+  const ids = tasks.map((task) => `${task.id} «${task.title}»`).join(", ");
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id}: твой ход закончился, а задачи ещё у тебя: ${ids}.`,
+    `- Закончил: пометь выполненной (\`${M2.task}\`, action "done", id, result: что изменил и как проверил).`,
+    `- Не можешь закончить: верни её (\`${M2.task}\`, action "release", id) и скажи почему на доске (\`${M2.post}\`).`,
+    `- Ещё делаешь её или ждёшь чего-то (ответа, фоновой команды): скажи об этом одной строкой и заверши ход. Задача остаётся твоей.`
+  ].join("\n");
+}
+function stalledLine2(run) {
+  const stalled = stalledTasks(run);
+  if (!stalled.length) return "";
+  const list = stalled.map((task) => `${task.id} (${task.ownerTitle ?? "?"})`).join(", ");
+  return stalled.length === 1 ? `${list} всё ещё у исполнителя, который остановился, не закончив её: разбуди его через \`${T2.send}\` или забери задачу (\`${T2.tasks}\`, state "todo", с role, чтобы отдать другой роли).` : `${list} всё ещё у исполнителей, остановившихся без завершения: разбуди их через \`${T2.send}\` или забери задачи (\`${T2.tasks}\`, state "todo", с role, чтобы отдать другой роли).`;
+}
+function teamRoundPrompt2(run, since) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id}, раунд ${run.round} из ${run.rounds}: ревью.`,
+    `Прочитай доску (\`${M2.read} '{"since":${since}}'\`) и доску задач. Сверь выполненные задачи других, затрагивающие твою область, с брифом и описанием каждой задачи: интерфейсы, имена, форматы данных и общие файлы.`,
+    `Задачу, которая им не отвечает, верни (\`${M2.task}\`, action "reject", id, reason): она уйдёт своей роли с твоей причиной. Отвечай на адресованные тебе сообщения и правь свои задачи, если их вернули.`,
+    `Затем напиши "done" с тем, что проверил и что вернул, или "no findings", и заверши ход.`
+  ].join("\n");
+}
+function mentionPrompt2(run, posts) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id}:`,
+    inboxText(posts, "ru"),
+    "",
+    `Действуй по тому, что касается твоей части. На вопросы отвечай через \`${M2.post}\` (kind "answer", автору). Возьми готовую задачу, если она твоя (\`${M2.task}\`), иначе напиши "done" с тем, что изменил, и заверши ход.`
+  ].join("\n");
+}
+function broadcastPrompt2(run, message, author = "лид") {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Сообщение от ${author} на доске командного прогона ${run.id} (раунд ${run.round} из ${run.rounds}):`,
+    message.trim(),
+    "",
+    `Прочитай доску (\`${M2.read}\`), отреагируй, напиши "done" с тем, что изменил, и заверши ход.`
+  ].join("\n");
+}
+function leadNoticePrompt2(run) {
+  if (run.mode === "team") {
+    const open2 = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
+    const stalled = stalledLine2(run);
+    return `${PLUGIN_MESSAGE_PREFIX} Командный прогон ${run.id} «${run.title}» завершил раунд ${run.round} из ${run.rounds}${open2 ? `, открыто задач: ${open2}` : ""}.${stalled ? ` ${stalled}` : ""} Запусти \`${T2.wait}\` (вернётся сразу) и \`${T2.board}\` — прочитай доску, сверь выполненные задачи с критериями приёмки брифа, верни те, что не отвечают (\`${T2.tasks}\`), и отчитайся пользователю.`;
+  }
+  return `${PLUGIN_MESSAGE_PREFIX} Прогон delegation ${run.id} «${run.title}»: все участники закончили. Запусти \`${T2.wait}\` (вернётся сразу), собери их результаты и отчитайся пользователю.`;
+}
+function leadAttentionPrompt2(run, mail, attention) {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} Прогон ${run.id} «${run.title}» ждёт тебя.`];
+  if (mail.length) lines.push("", inboxText(mail, "ru"), "", `Ответь через \`${T2.broadcast}\` или \`${T2.send}\`; если это меняет требование — сначала спроси пользователя.`);
+  if (attention.length) lines.push("", `Ждут пользователя (запрос разрешения в их терминале или чате): ${attention.map((member) => `${member.title} (${member.role})`).join(", ")}. Скажи пользователю, какой участник его ждёт; он продолжит после ответа.`);
+  lines.push("", "Затем заверши ход: плагин напишет тебе снова, когда прогон тебя потребует.");
+  return lines.join("\n");
+}
+function planWaitingPrompt2(run, task) {
+  return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "Участник"} отправил план по ${task.id} «${task.title}» в командном прогоне ${run.id}:
+${task.plan?.text ?? ""}
+
+Одобри его или верни с замечаниями (\`${T2.tasks}\`, review), затем заверши ход: плагин напишет тебе снова, когда прогон тебя потребует.`;
+}
+function modeChangedPrompt2(mode, configured) {
+  const now2 = mode ?? configured;
+  return `${PLUGIN_MESSAGE_PREFIX} Пользователь задал этой сессии режим работы ${now2}${mode === null ? " (режим команды)" : ""}. ${MODE_LINE2[now2]} Следуй ему со следующего запроса; уже идущий прогон сохраняет свой режим.`;
+}
+function chatNote2(bin) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Ты работаешь как чат Orca, поэтому \`${TEAM_BIN}\` нет на твоём PATH. Запускай его полным путём:`,
+    `  '${bin}' status`,
+    `Сообщения команды от лида и других участников приходят как почта Orca (письмо от "Ensemble"). Отвечай инструментами \`${TEAM_BIN}\`, например ${M2.report}, а не \`orca orchestration reply\`.`
+  ].join("\n");
+}
+function memberStartPrompt2(team, role, work) {
+  return `${memberSystemPrompt2(team, role)}
+
+${work}`;
+}
+
+// src/shared/prompt-zh.ts
+var prompt_zh_exports = {};
+__export(prompt_zh_exports, {
+  assignmentPrompt: () => assignmentPrompt3,
+  broadcastPrompt: () => broadcastPrompt3,
+  chatNote: () => chatNote3,
+  delegationTaskPrompt: () => delegationTaskPrompt3,
+  leadAttentionPrompt: () => leadAttentionPrompt3,
+  leadNoticePrompt: () => leadNoticePrompt3,
+  leadStartPrompt: () => leadStartPrompt3,
+  memberStartPrompt: () => memberStartPrompt3,
+  memberSystemPrompt: () => memberSystemPrompt3,
+  mentionPrompt: () => mentionPrompt3,
+  modeChangedPrompt: () => modeChangedPrompt3,
+  orchestratorPrompt: () => orchestratorPrompt3,
+  planReviewedPrompt: () => planReviewedPrompt3,
+  planWaitingPrompt: () => planWaitingPrompt3,
+  roleHeader: () => roleHeader3,
+  stalledLine: () => stalledLine3,
+  taskReminderPrompt: () => taskReminderPrompt3,
+  teamChangedMessage: () => teamChangedMessage3,
+  teamKickoffPrompt: () => teamKickoffPrompt3,
+  teamRoundPrompt: () => teamRoundPrompt3,
+  verdictLine: () => verdictLine3
+});
+var T3 = LEAD_TOOLS;
+var M3 = MEMBER_TOOLS;
+var LANGUAGE_RULE2 = "语言：始终用简体中文回复；需求简报、任务标题和说明、计划、任务结果和黑板帖子也都用简体中文写。代码、文件名、命令及其参数（包括 JSON 字段名和取值）保持原样。";
+var sentence = (text2) => !text2.trim() || /[。！？.!?]$/.test(text2.trim()) ? text2.trim() : `${text2.trim()}。`;
+function teamTable3(team) {
   if (!team.roles.length) return ["没有固定角色：按下面候选成员的描述给他们分配工作。"];
   return [
     "| 角色 | 智能体/模型 | 文件夹 |",
@@ -7691,13 +8049,13 @@ function teamTable2(team) {
     ...team.roles.map((role) => `| ${role.name} | ${runtimeLabel(role)} | ${role.folders.length ? role.folders.join(", ") : "（不限）"} |`)
   ];
 }
-function candidateList2(team) {
+function candidateList3(team) {
   return team.candidates.flatMap((candidate) => [
     `- ${candidate.name} (${runtimeLabel(candidate)})`,
     ...candidate.notes.trim() ? candidate.notes.trim().split("\n").map((line) => `  ${line.trim()}`).filter((line) => line.trim()) : ["  （无描述：通用成员，按它所用模型的能力分配工作）"]
   ]);
 }
-var MODE_LINE2 = {
+var MODE_LINE3 = {
   auto: "auto（自动）：为每个请求选择团队模式或委派模式。",
   team: "team（团队模式）：每个请求都先做需求对接，再进行一次团队运行。",
   delegation: "delegation（委派模式）：拆分每个请求，把各部分委派出去。",
@@ -7705,7 +8063,7 @@ var MODE_LINE2 = {
 };
 var TEAM_FIT = "各部分相互依赖、需要作为一个整体商定（多个角色都要对接的接口、跨模块的改动、需要多个角色评审的设计），需求还不明确，或者需要验证多个假设、由成员互相纠正";
 var DELEGATION_FIT = "请求可以拆成归属明确、彼此无需沟通就能完成的部分（相互独立的功能、按领域分别调研、只读的探索）";
-function commandUsage2() {
+function commandUsage3() {
   return [
     `## ${TEAM_BIN} 命令`,
     `你只能通过 \`${TEAM_BIN}\` 命令联系团队，插件已把它放进你的 PATH。用你的 shell 工具运行它：\`${TEAM_BIN} <command> '<json>'\`；文本较长时，也可以通过 stdin 传入 JSON：`,
@@ -7717,75 +8075,75 @@ function commandUsage2() {
     `\`${TEAM_BIN} help\` 列出所有命令，\`${TEAM_BIN} help <command>\` 显示某个命令的字段。发给你的消息（以及等你审批的计划）会附在你运行的任何 ${TEAM_BIN} 命令的输出里，所以要读完整个输出。`
   ];
 }
-function modeRules2() {
+function modeRules3() {
   return [
     "## 选择模式",
-    `处理请求之前，先运行 \`${T2.status}\`。它会报告本会话当前的模式（用户可以切换）、团队、你组建的角色以及正在进行的运行。按它报告的模式执行：`,
+    `处理请求之前，先运行 \`${T3.status}\`。它会报告本会话当前的模式（用户可以切换）、团队、你组建的角色以及正在进行的运行。按它报告的模式执行：`,
     "- team（团队模式）或 delegation（委派模式）：使用该模式。",
-    `- none（无）：像单个智能体一样自己完成工作；绝不启动成员（\`${T2.delegate}\` 和 \`${T2.kickoff}\` 会被拒绝）。`,
+    `- none（无）：像单个智能体一样自己完成工作；绝不启动成员（\`${T3.delegate}\` 和 \`${T3.kickoff}\` 会被拒绝）。`,
     `- auto（自动）：为这个请求选择团队模式或委派模式。团队模式适用于：${TEAM_FIT}。委派模式适用于：${DELEGATION_FIT}。用一句话说明你选了哪种模式以及原因。用户指定了模式时，就用该模式。你启动的第一次运行会把本会话永久固定为该模式，所以要慎重选择；在此之前你可以自己回答。`,
     "如果请求是关于团队或其结果的问题，或者小到不值得拆分，就自己回答，不启动成员。"
   ];
 }
-function formingRules2() {
+function formingRules3() {
   return [
     "## 给候选成员分配工作",
     "- 候选成员是一个模型，不是一个岗位：除了描述里写的内容，它没有任何固定设定。把每项工作交给描述中表明擅长或适合这类工作的候选成员；描述里给出成本和速度时，也要一并权衡。没有描述的候选成员是通用成员：把适合它所用模型的工作交给它。",
     "- 描述中说某个候选成员不能做的事是硬性规则：绝不把这类工作交给它，作为更大任务的一部分也不行。没有任何候选成员适合某项工作时，你自己做，或者告诉用户。",
-    `- 交给候选成员的工作要起一个岗位名：在 \`${T2.delegate}\` 或团队任务中，role 填这份工作的简短小写岗位名（例如 api、tester 或 docs），candidate 填由哪个候选成员来做。插件会在该候选成员上为本会话建好这个角色，以它的描述作为说明，成员也以角色名命名。之后同一岗位的工作继续用这个角色名。候选成员自己的名字不能当作角色。`,
-    `- 要给角色设置自己的指令或文件夹，或把它换到另一个候选成员上，用 \`${T2.role}\`：一个简短的小写名称、候选成员、指令和文件夹。角色只能运行在某个候选成员的智能体和模型上。`,
+    `- 交给候选成员的工作要起一个岗位名：在 \`${T3.delegate}\` 或团队任务中，role 填这份工作的简短小写岗位名（例如 api、tester 或 docs），candidate 填由哪个候选成员来做。插件会在该候选成员上为本会话建好这个角色，以它的描述作为说明，成员也以角色名命名。之后同一岗位的工作继续用这个角色名。候选成员自己的名字不能当作角色。`,
+    `- 要给角色设置自己的指令或文件夹，或把它换到另一个候选成员上，用 \`${T3.role}\`：一个简短的小写名称、候选成员、指令和文件夹。角色只能运行在某个候选成员的智能体和模型上。`,
     "- 固定角色与候选成员同时可用。拆分工作时，用一句话说明哪个候选成员负责什么以及原因，并引用它的描述。"
   ];
 }
-function delegationRules2(team) {
+function delegationRules3(team) {
   const noFit = team.candidates.length ? "没有负责它的角色时，交给描述与之相符的候选成员。" : "只有在没有合适的角色时才使用角色 `helper`；它运行在你自己的智能体和模型上。";
   return [
     `## 委派模式（${MODE_SPECS.delegation.pattern}）`,
     "你拆分请求，成员各自独立工作、只向你汇报，最后由你汇总。",
     `1. 把请求拆成若干部分，按角色的文件夹和说明，把每一部分交给负责它的角色。${noFit}`,
-    `2. 带上所有部分，只运行一次 \`${T2.delegate}\`。成员只能看到自己的任务，看不到用户的请求和其他成员，所以每个任务都要自成一体：写清背景、文件、验收标准，以及需要汇报什么。`,
+    `2. 带上所有部分，只运行一次 \`${T3.delegate}\`。成员只能看到自己的任务，看不到用户的请求和其他成员，所以每个任务都要自成一体：写清背景、文件、验收标准，以及需要汇报什么。`,
     "3. 涉及相同文件的部分交给同一个角色，或者等第一个完成后再委派第二个。",
-    `4. 结束你的回合：不要停在命令里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时运行 \`${T2.wait}\`，它会立即返回结果。结果不完整或有错时，用 \`${T2.send}\` 追问，然后再次结束回合。`,
+    `4. 结束你的回合：不要停在命令里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时运行 \`${T3.wait}\`，它会立即返回结果。结果不完整或有错时，用 \`${T3.send}\` 追问，然后再次结束回合。`,
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
-function teamRules2() {
+function teamRules3() {
   return [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
     "你是团队的需求对接人和负责人。你和用户一起理清需求，把工作规划成共享任务板上的任务，审批并检查成员的工作，最后整合结果。绝不把用户的消息原样转给成员。",
     "1. 需求对接：用你自己的话复述请求，并询问你需要知道的内容：范围、验收标准、约束、优先级、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
-    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T2.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
-    `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T2.brief}\` 重新记录。`,
+    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T3.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
+    `3. 只有在用户回复确认之后，才运行 \`${T3.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T3.brief}\` 重新记录。`,
     "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
-    `5. 主持运行但不要在其中等待：\`${T2.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T2.tasks}\`）；回答问题（\`${T2.broadcast}\` 发给多个成员，\`${T2.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T2.tasks}\`）；然后再次结束回合。\`${T2.wait}\` 会立即返回已收到的内容。`,
-    `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T2.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
-    `7. 用户接受结果后，运行 \`${T2.close}\`。修改了需求的后续请求要重新走需求对接。`
+    `5. 主持运行但不要在其中等待：\`${T3.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T3.tasks}\`）；回答问题（\`${T3.broadcast}\` 发给多个成员，\`${T3.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T3.tasks}\`）；然后再次结束回合。\`${T3.wait}\` 会立即返回已收到的内容。`,
+    `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T3.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
+    `7. 用户接受结果后，运行 \`${T3.close}\`。修改了需求的后续请求要重新走需求对接。`
   ];
 }
-function orchestratorPrompt2(team, source) {
+function orchestratorPrompt3(team, source) {
   const notes = team.roles.filter((role) => role.instructions.trim()).map((role) => `- ${role.name}: ${role.instructions.trim()}`);
   return [
     "你是 Orca 中一个智能体团队的协调者（lead）。用户和你对话；团队成员为你工作，每个成员是你工作区里独立运行的智能体：按团队设置以聊天（Orca 的图形界面）或终端方式运行。",
-    LANGUAGE_RULE,
+    LANGUAGE_RULE2,
     team.goal.trim() ? `团队目标：${team.goal.trim()}` : "",
     `团队来自 ${source}。`,
     "",
-    ...commandUsage2(),
+    ...commandUsage3(),
     "",
     "## 团队",
-    ...teamTable2(team),
+    ...teamTable3(team),
     "插件会在你的工作区中替你启动成员，使用其角色的智能体和模型。",
     ...notes.length ? ["", "## 角色说明", ...notes] : [],
-    ...team.candidates.length ? ["", "## 候选成员（模型池）", ...candidateList2(team), "", ...formingRules2()] : [],
+    ...team.candidates.length ? ["", "## 候选成员（模型池）", ...candidateList3(team), "", ...formingRules3()] : [],
     "",
     "## 协作模式",
-    `配置的模式：${MODE_LINE2[team.mode]}`,
+    `配置的模式：${MODE_LINE3[team.mode]}`,
     "",
-    ...modeRules2(),
+    ...modeRules3(),
     "",
-    ...delegationRules2(team),
+    ...delegationRules3(team),
     "",
-    ...teamRules2(),
+    ...teamRules3(),
     "",
     "## 规则",
     `- 只能用 \`${TEAM_BIN}\` 启动成员和给成员发消息。绝不自己用 \`orca agent launch\`、\`orca orchestration\`、子智能体或其他工具启动成员：\`${TEAM_BIN}\` 会为每个角色设置它自己的智能体、模型，以及在团队仪表盘上的位置。`,
@@ -7793,8 +8151,8 @@ function orchestratorPrompt2(team, source) {
     "- 让成员待在各自的文件夹内。当某个成员受阻（权限请求或错误）时，告诉用户是哪个角色以及原因。"
   ].filter((line, index, lines) => line !== "" || lines[index - 1] !== "").join("\n");
 }
-function leadStartPrompt2(team, source, request) {
-  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T2.status}\`：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
+function leadStartPrompt3(team, source, request) {
+  const head = `${PLUGIN_MESSAGE_PREFIX} 你是智能体团队「${team.name || source}」的协调器。现在运行 \`${T3.status}\`：它会输出你的常驻指令、团队和协作模式。整个会话都按它们执行；只通过 \`${TEAM_BIN}\` 启动成员和给成员发消息。请用简体中文回复。`;
   return request.trim() ? `${head}
 
 用户的请求：
@@ -7802,31 +8160,31 @@ ${request.trim()}` : `${head}
 
 然后简要总结团队（角色和候选成员，以及各自的智能体/模型）和协作模式，并说明你已准备好接收请求。暂时不要启动成员。`;
 }
-function teamChangedMessage2(team, source) {
+function teamChangedMessage3(team, source) {
   return [
-    `${PLUGIN_MESSAGE_PREFIX} 团队（${source}）已更改。运行 \`${T2.status}\` 重新读取，并从现在起按新的团队执行。`,
-    `配置的协作模式：${MODE_LINE2[team.mode]}`
+    `${PLUGIN_MESSAGE_PREFIX} 团队（${source}）已更改。运行 \`${T3.status}\` 重新读取，并从现在起按新的团队执行。`,
+    `配置的协作模式：${MODE_LINE3[team.mode]}`
   ].join("\n");
 }
-function memberSystemPrompt2(team, role) {
+function memberSystemPrompt3(team, role) {
   return [
     `你是 Orca 中一个智能体团队的成员「${role.name}」。你的工作来自团队的协调器，而不是直接来自用户。`,
-    LANGUAGE_RULE,
+    LANGUAGE_RULE2,
     team.goal.trim() ? `团队目标：${team.goal.trim()}` : "",
     role.folders.length ? `你的文件夹：${role.folders.join(", ")}。除非任务另有说明，不要超出这些文件夹。` : "你没有文件夹限制，但只做任务要求的事。",
     role.instructions.trim() ? `角色说明：${role.instructions.trim()}` : "",
     `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
-    `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M2.report}\` 汇报；或者团队运行，有共享的任务板和黑板，你通过 \`${M2.read}\`、\`${M2.task}\`、\`${M2.post}\` 和 \`${M2.claim}\` 使用它们。`
+    `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M3.report}\` 汇报；或者团队运行，有共享的任务板和黑板，你通过 \`${M3.read}\`、\`${M3.task}\`、\`${M3.post}\` 和 \`${M3.claim}\` 使用它们。`
   ].filter(Boolean).join("\n");
 }
-function roleHeader2(role) {
+function roleHeader3(role) {
   return [
     `你在本会话中的角色：${role.name}。`,
     role.instructions.trim() ? `角色说明：${sentence(role.instructions)}` : "",
     role.folders.length ? `你的文件夹：${role.folders.join(", ")}。` : ""
   ].filter(Boolean).join("");
 }
-function delegationTaskPrompt2(run, task) {
+function delegationTaskPrompt3(run, task) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 来自协调器的委派任务（运行 ${run.id}）。`,
     "你独自完成这项任务。你看不到其他成员的任务，他们也看不到你的；只有协调器会读你的结果。",
@@ -7835,37 +8193,37 @@ function delegationTaskPrompt2(run, task) {
     task.trim(),
     "",
     "## 完成时",
-    `用 \`${M2.report}\` 汇报（JSON 字段 \`result\`：你改了什么（文件）、如何检查的、还有什么遗留或受阻，不超过 500 字），然后结束你的回合。如果无法运行它，就把这份汇报作为你的最终回复。请用简体中文回复和汇报。`
+    `用 \`${M3.report}\` 汇报（JSON 字段 \`result\`：你改了什么（文件）、如何检查的、还有什么遗留或受阻，不超过 500 字），然后结束你的回合。如果无法运行它，就把这份汇报作为你的最终回复。请用简体中文回复和汇报。`
   ].join("\n");
 }
-function rosterLines2(roster) {
+function rosterLines3(roster) {
   return roster.map((role) => `- ${role.name}：${role.folders.length ? `文件夹 ${role.folders.join(", ")}` : "文件夹不限"}${role.instructions.trim() ? ` · ${role.instructions.trim()}` : ""}`);
 }
-var sameRole3 = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
-function taskBrief2(task) {
+var sameRole4 = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
+function taskBrief3(task) {
   return [`${task.id}：${task.title}`, task.detail, task.files.length ? `文件：${task.files.join(", ")}` : "", task.feedback ? `之前被打回的原因：${task.feedback}` : ""].filter(Boolean).join("\n");
 }
-function boardProtocol2(run) {
+function boardProtocol3(run) {
   return [
-    `- 先运行 \`${M2.read}\`：它会显示需求简报、任务板和帖子。`,
-    `- 开始一项任务之前，先用 \`${M2.task} '{"action":"claim"}'\` 认领它（要认领指定的任务就加上 "id"）。等待其他任务的任务，要等那些任务完成后才能认领。认领任务时也会一并认领它的文件。`,
+    `- 先运行 \`${M3.read}\`：它会显示需求简报、任务板和帖子。`,
+    `- 开始一项任务之前，先用 \`${M3.task} '{"action":"claim"}'\` 认领它（要认领指定的任务就加上 "id"）。等待其他任务的任务，要等那些任务完成后才能认领。认领任务时也会一并认领它的文件。`,
     ...run.planApproval ? [`- 这次运行需要计划审批：认领任务后，提交你的计划（action "plan"、id、text：你要改什么、如何检查），然后结束你的回合。协调器批准或打回计划时你会被唤醒；计划获批后才开始做。`] : [],
     `- 任务完成后，把它标记为完成（action "done"、id、result：你改了什么、如何检查的）。然后接下一个就绪任务：先接给你角色的任务，再接任何人都可以做的任务。`,
     `- 发现应该由别人做的工作：添加一个任务（action "add"，并填写它的 role）。无法完成的任务：把它放回去（action "release"），并在黑板上说明原因。`,
-    `- 编辑你任务文件以外的文件之前，先用 \`${M2.claim}\` 认领它们。其他成员持有的路径会被拒绝：在黑板上询问对方。`,
-    `- 消息：用 \`${M2.post}\` 发帖，并把 \`to\` 设为角色名、成员标题（如 api 2）、"lead" 或 "${TO_ALL}"。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里；你空闲时，它们也会唤醒你。回答发给你的问题。`,
+    `- 编辑你任务文件以外的文件之前，先用 \`${M3.claim}\` 认领它们。其他成员持有的路径会被拒绝：在黑板上询问对方。`,
+    `- 消息：用 \`${M3.post}\` 发帖，并把 \`to\` 设为角色名、成员标题（如 api 2）、"lead" 或 "${TO_ALL}"。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里；你空闲时，它们也会唤醒你。回答发给你的问题。`,
     `- 没有剩下给你的就绪任务时，发一条 "done" 帖子并附上简短总结，然后结束你的回合。有任务开放给你时，插件会唤醒你。`
   ];
 }
-function teamKickoffPrompt2(run, brief, roster, role, header = "") {
-  const mine = run.tasks.filter((task) => taskReady(run, task) && (task.role === null || sameRole3(task.role, role.name)));
+function teamKickoffPrompt3(run, brief, roster, role, header = "") {
+  const mine = run.tasks.filter((task) => taskReady(run, task) && (task.role === null || sameRole4(task.role, role.name)));
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id} 已开始（第 ${run.round}/${run.rounds} 轮）。用户和协调器已商定这份需求简报：`,
     "",
     briefText(brief, "zh"),
     "",
     "## 本次运行的成员",
-    ...rosterLines2(roster),
+    ...rosterLines3(roster),
     `你是「${role.name}」。${header}`,
     "",
     "## 任务板",
@@ -7873,111 +8231,111 @@ function teamKickoffPrompt2(run, brief, roster, role, header = "") {
     mine.length ? `现在可以由你做的就绪任务：${mine.map((task) => task.id).join(", ")}。` : "目前还没有给你的就绪任务；阅读黑板，在别人需要时提供帮助，有任务开放给你时你会被唤醒。",
     "",
     "## 团队如何协作",
-    ...boardProtocol2(run),
+    ...boardProtocol3(run),
     "- 用简体中文回复，帖子、计划和任务结果也用简体中文写；代码、文件名和命令参数保持原样。"
   ].join("\n");
 }
-function assignmentPrompt2(run, task, header = "") {
+function assignmentPrompt3(run, task, header = "") {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id} 中的任务 ${task.id} 现在归你了（已替你认领）。${header}`,
     "",
-    taskBrief2(task),
+    taskBrief3(task),
     "",
-    run.planApproval ? `为它提交你的计划（\`${M2.task}\`，action "plan"），然后结束你的回合；协调器批准后再动手。` : `完成它，然后标记为完成（\`${M2.task}\`，action "done"，写明你改了什么、如何检查的）。然后接下一个就绪任务；如果没有了，就发一条 "done" 帖子并结束你的回合。`,
-    `如果需要需求简报或想了解别人做了什么，先阅读黑板（\`${M2.read}\`）。`
+    run.planApproval ? `为它提交你的计划（\`${M3.task}\`，action "plan"），然后结束你的回合；协调器批准后再动手。` : `完成它，然后标记为完成（\`${M3.task}\`，action "done"，写明你改了什么、如何检查的）。然后接下一个就绪任务；如果没有了，就发一条 "done" 帖子并结束你的回合。`,
+    `如果需要需求简报或想了解别人做了什么，先阅读黑板（\`${M3.read}\`）。`
   ].join("\n");
 }
-function verdictLine2(task) {
-  return task.plan?.status === "approved" ? `协调器批准了你对 ${task.id}「${task.title}」的计划${task.plan.feedback ? `：${sentence(task.plan.feedback)}` : "。"}现在就做这个任务，完成后标记为完成（\`${M2.task}\`，action "done"）。` : `协调器打回了你对 ${task.id}「${task.title}」的计划：${sentence(task.plan?.feedback ?? "")}修改后重新提交（\`${M2.task}\`，action "plan"）。`;
+function verdictLine3(task) {
+  return task.plan?.status === "approved" ? `协调器批准了你对 ${task.id}「${task.title}」的计划${task.plan.feedback ? `：${sentence(task.plan.feedback)}` : "。"}现在就做这个任务，完成后标记为完成（\`${M3.task}\`，action "done"）。` : `协调器打回了你对 ${task.id}「${task.title}」的计划：${sentence(task.plan?.feedback ?? "")}修改后重新提交（\`${M3.task}\`，action "plan"）。`;
 }
-function planReviewedPrompt2(run, tasks) {
+function planReviewedPrompt3(run, tasks) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}：协调器已审批你的计划。`,
-    ...tasks.map((task) => `- ${verdictLine2(task)}`),
+    ...tasks.map((task) => `- ${verdictLine3(task)}`),
     "",
     `做完这些后，接下一个就绪任务；如果没有了，就发一条 "done" 帖子并结束你的回合。`
   ].join("\n");
 }
-function taskReminderPrompt2(run, tasks) {
+function taskReminderPrompt3(run, tasks) {
   const ids = tasks.map((task) => `${task.id}「${task.title}」`).join("、");
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}：你的回合结束了，但你手上还有 ${ids}。`,
-    `- 已经做完：标记完成（\`${M2.task}\`，action "done"，id，result 写清改了什么、怎么验证的）。`,
-    `- 做不完：放回任务板（\`${M2.task}\`，action "release"，id），并在黑板上说明原因（\`${M2.post}\`）。`,
+    `- 已经做完：标记完成（\`${M3.task}\`，action "done"，id，result 写清改了什么、怎么验证的）。`,
+    `- 做不完：放回任务板（\`${M3.task}\`，action "release"，id），并在黑板上说明原因（\`${M3.post}\`）。`,
     `- 还在做，或在等什么（别人的答复、后台命令）：用一句话说明在等什么，然后结束回合。任务仍归你。`
   ].join("\n");
 }
-function stalledLine2(run) {
+function stalledLine3(run) {
   const stalled = stalledTasks(run);
   if (!stalled.length) return "";
-  return `${stalled.map((task) => `${task.id}（${task.ownerTitle ?? "?"}）`).join("、")}的负责人停下时没有完成任务：用 \`${T2.send}\` 叫醒负责人，或把任务收回（\`${T2.tasks}\`，state "todo"，再用 role 改派给别的角色）。`;
+  return `${stalled.map((task) => `${task.id}（${task.ownerTitle ?? "?"}）`).join("、")}的负责人停下时没有完成任务：用 \`${T3.send}\` 叫醒负责人，或把任务收回（\`${T3.tasks}\`，state "todo"，再用 role 改派给别的角色）。`;
 }
-function teamRoundPrompt2(run, since) {
+function teamRoundPrompt3(run, since) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}，第 ${run.round}/${run.rounds} 轮：评审。`,
-    `阅读黑板（\`${M2.read} '{"since":${since}}'\`）和任务板。对照需求简报和每个任务的说明，检查其他成员已完成的、涉及你负责范围的任务：接口、命名、数据格式，以及你们共同依赖的文件。`,
-    `对不符合要求的任务，用 \`${M2.task}\` 打回（action "reject"、id、reason）：它会带着你的理由回到对应的角色。回复发给你的消息；如果你自己的任务被打回，就修复它们。`,
+    `阅读黑板（\`${M3.read} '{"since":${since}}'\`）和任务板。对照需求简报和每个任务的说明，检查其他成员已完成的、涉及你负责范围的任务：接口、命名、数据格式，以及你们共同依赖的文件。`,
+    `对不符合要求的任务，用 \`${M3.task}\` 打回（action "reject"、id、reason）：它会带着你的理由回到对应的角色。回复发给你的消息；如果你自己的任务被打回，就修复它们。`,
     `然后发一条 "done" 帖子，说明你检查了什么、打回了什么，或者写「没有发现问题」，然后结束你的回合。`
   ].join("\n");
 }
-function mentionPrompt2(run, posts) {
+function mentionPrompt3(run, posts) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}：`,
     inboxText(posts, "zh"),
     "",
-    `处理与你负责部分相关的内容。用 \`${M2.post}\` 回答问题（kind "answer"，to 设为提问者）。如果有给你的就绪任务就接下（\`${M2.task}\`），否则发一条 "done" 帖子说明有什么变化，然后结束你的回合。`
+    `处理与你负责部分相关的内容。用 \`${M3.post}\` 回答问题（kind "answer"，to 设为提问者）。如果有给你的就绪任务就接下（\`${M3.task}\`），否则发一条 "done" 帖子说明有什么变化，然后结束你的回合。`
   ].join("\n");
 }
-function broadcastPrompt2(run, message, author = "lead") {
-  const who = sameRole3(author, "lead") ? "协调器" : ` ${author} `;
+function broadcastPrompt3(run, message, author = "lead") {
+  const who = sameRole4(author, "lead") ? "协调器" : ` ${author} `;
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}（第 ${run.round}/${run.rounds} 轮）的黑板上有一条来自${who}的消息：`,
     message.trim(),
     "",
-    `阅读黑板（\`${M2.read}\`），据此行动，发一条 "done" 帖子说明有什么变化，然后结束你的回合。`
+    `阅读黑板（\`${M3.read}\`），据此行动，发一条 "done" 帖子说明有什么变化，然后结束你的回合。`
   ].join("\n");
 }
-function leadNoticePrompt2(run) {
+function leadNoticePrompt3(run) {
   if (run.mode === "team") {
     const open2 = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
-    const stalled = stalledLine2(run);
-    return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open2 ? `，还有 ${open2} 个任务未完成` : ""}。${stalled}运行 \`${T2.wait}\`（会立即返回）和 \`${T2.board}\` 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（\`${T2.tasks}\`），然后用简体中文向用户汇报。`;
+    const stalled = stalledLine3(run);
+    return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open2 ? `，还有 ${open2} 个任务未完成` : ""}。${stalled}运行 \`${T3.wait}\`（会立即返回）和 \`${T3.board}\` 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（\`${T3.tasks}\`），然后用简体中文向用户汇报。`;
   }
-  return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。运行 \`${T2.wait}\`（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
+  return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。运行 \`${T3.wait}\`（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
 }
-function leadAttentionPrompt2(run, mail, attention) {
+function leadAttentionPrompt3(run, mail, attention) {
   const lines = [`${PLUGIN_MESSAGE_PREFIX} 运行 ${run.id}「${run.title}」需要你处理。`];
-  if (mail.length) lines.push("", inboxText(mail, "zh"), "", `用 \`${T2.broadcast}\` 或 \`${T2.send}\` 回复；如果涉及需求变更，先问用户。请用简体中文回复。`);
+  if (mail.length) lines.push("", inboxText(mail, "zh"), "", `用 \`${T3.broadcast}\` 或 \`${T3.send}\` 回复；如果涉及需求变更，先问用户。请用简体中文回复。`);
   if (attention.length) lines.push("", `等待用户处理（在其终端或会话中的权限请求）：${attention.map((member) => `${member.title}（${member.role}）`).join("、")}。告诉用户是哪个成员需要他处理；用户回应后它会继续。`);
   lines.push("", "然后结束你的回合：运行需要你时插件会再给你发消息。");
   return lines.join("\n");
 }
-function planWaitingPrompt2(run, task) {
+function planWaitingPrompt3(run, task) {
   const who = task.ownerTitle ? `${task.ownerTitle} ` : "一名成员";
   return `${PLUGIN_MESSAGE_PREFIX} ${who}为团队运行 ${run.id} 中的 ${task.id}「${task.title}」提交了计划：
 ${task.plan?.text ?? ""}
 
-批准它，或附上反馈打回（\`${T2.tasks}\`，review），然后结束你的回合：运行需要你时插件会再给你发消息。`;
+批准它，或附上反馈打回（\`${T3.tasks}\`，review），然后结束你的回合：运行需要你时插件会再给你发消息。`;
 }
-function modeChangedPrompt2(mode, configured) {
+function modeChangedPrompt3(mode, configured) {
   const now2 = mode ?? configured;
-  return `${PLUGIN_MESSAGE_PREFIX} 用户把本会话的协作模式设为 ${now2}${mode === null ? "（团队配置的模式）" : ""}。${MODE_LINE2[now2]}从下一个请求开始按此执行；已在进行的运行保持原来的模式。`;
+  return `${PLUGIN_MESSAGE_PREFIX} 用户把本会话的协作模式设为 ${now2}${mode === null ? "（团队配置的模式）" : ""}。${MODE_LINE3[now2]}从下一个请求开始按此执行；已在进行的运行保持原来的模式。`;
 }
-function chatNote2(bin) {
+function chatNote3(bin) {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`,
     `  '${bin}' status`,
-    `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M2.report}，不要用 \`orca orchestration reply\`。`
+    `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M3.report}，不要用 \`orca orchestration reply\`。`
   ].join("\n");
 }
-function memberStartPrompt2(team, role, work) {
-  return `${memberSystemPrompt2(team, role)}
+function memberStartPrompt3(team, role, work) {
+  return `${memberSystemPrompt3(team, role)}
 
 ${work}`;
 }
 
 // src/shared/prompts.ts
-var SETS = { en: prompt_exports, zh: prompt_zh_exports };
+var SETS = { en: prompt_exports, zh: prompt_zh_exports, ru: prompt_ru_exports };
 function promptsFor(language) {
   return SETS[language ?? "en"];
 }
@@ -10900,7 +11258,7 @@ ${tr("Claimed paths", "已认领的路径")}: ${run.claims.map((claim2) => `${cl
     member: [readTool, taskTool, postTool, claimTool, reportTool].map((tool) => as(tool, (agentId) => agentId))
   };
 }
-var TOOLSETS = { en: buildTools("en"), zh: buildTools("zh") };
+var TOOLSETS = { en: buildTools("en"), zh: buildTools("zh"), ru: buildTools("ru") };
 function typeOf(spec) {
   if (!spec) return "any";
   if (Array.isArray(spec.anyOf)) return spec.anyOf.map(typeOf).join(" | ");
@@ -12283,7 +12641,7 @@ async function activate(orca2) {
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
     const read = (await orca2.host.call("settings.get", {}).catch(() => ({ settings: {} }))).settings;
-    const language = read.language === "zh" || read.language === "en" ? read.language : "auto";
+    const language = isPromptLanguage(read.language) ? read.language : "auto";
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
   const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems });
@@ -12320,6 +12678,21 @@ async function activate(orca2) {
   }
   void updateStatusBar();
   const autoAdoptedChats = /* @__PURE__ */ new Set();
+  const freshTeamWorkspaces = /* @__PURE__ */ new Map();
+  const FRESH_WINDOW = 30 * 6e4;
+  orca2.hooks.on("workspace.create.after", (event, next) => {
+    void (async () => {
+      try {
+        if (event.kind !== "folder" || !event.workspaceId || !event.path) return;
+        const files = (await teamFiles(event.path)).filter((entry) => entry.team != null);
+        if (files.length !== 1 || !files[0].team.roles.length) return;
+        freshTeamWorkspaces.set(event.workspaceId, Date.now() + FRESH_WINDOW);
+      } catch (error2) {
+        orca2.log(`fresh team workspace: ${String(error2)}`);
+      }
+    })();
+    return next(event);
+  });
   orca2.events.on("agent.status.changed", (payload) => {
     const terminalId = OrcaAdapter.handleOf(payload) ?? void 0;
     if (process.env.AGENT_TEAM_DEBUG || debugStatus) {
@@ -12329,11 +12702,14 @@ async function activate(orca2) {
     adapter.noteStatus({ ...payload, terminalId });
     void onAgentStatus({ ...payload, terminalId }).catch((error2) => orca2.log(`status: ${String(error2)}`));
     if (terminalId && isChatHandle(terminalId) && !autoAdoptedChats.has(terminalId)) {
+      const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
+      const freshUntil = workspaceId ? freshTeamWorkspaces.get(workspaceId) : void 0;
+      const fresh = typeof freshUntil === "number" && freshUntil > Date.now();
+      if (!fresh && payload.state !== "working") return;
       autoAdoptedChats.add(terminalId);
       void (async () => {
         try {
           if (store2.lead(terminalId) || store2.member(terminalId)) return;
-          const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
           if (!workspaceId) return;
           const row = (await adapter.listWorkspaces().catch(() => [])).find((entry) => entry.id === workspaceId);
           const path = workspaceParts(workspaceId).path ?? row?.path ?? null;

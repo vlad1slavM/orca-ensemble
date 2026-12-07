@@ -7,13 +7,12 @@ import { t } from "./i18n";
 import { Button, Icon, Segmented, Spinner } from "./kit";
 import { call, onChanged, orca } from "./orca";
 import { SessionTab } from "./panel/session";
-import { StartTab } from "./panel/start";
 import { PresetEditor } from "./panel/preset-editor";
 import { TeamsTab } from "./panel/teams";
 import { reloadTeamFiles } from "./panel/team-files";
 import type { Preset } from "../shared/team";
 
-type Tab = "session" | "start" | "teams";
+type Tab = "session" | "teams";
 
 /** The app state from the worker, refreshed on its change posts, on focus moves and every few seconds. */
 function useAppState(): { state: AppState | null; error: string | null; refresh(): void } {
@@ -68,13 +67,6 @@ function App() {
   const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
   const focusedPath = state?.focused?.path ?? null;
   const here = useMemo(() => (state?.leads ?? []).filter((lead) => lead.path === focusedPath), [state, focusedPath]);
-  // A workspace without a session opens on Start.
-  const opened = useRef(false);
-  useEffect(() => {
-    if (!state || opened.current) return;
-    opened.current = true;
-    if (!here.length && !state.leads.some((lead) => !lead.ended)) setTab("start");
-  }, [state, here]);
 
   if (!state) {
     return (
@@ -118,7 +110,6 @@ function App() {
           onChange={setTab}
           options={[
             { value: "session", label: <span className="row" style={{ "--gap": "5px", justifyContent: "center" } as React.CSSProperties}>{t("app.tabs.session")}{state.leads.some((lead) => lead.pendingBrief && !lead.pendingBrief.confirmed && !lead.ended) ? <span className="dot live" style={{ "--tone": "var(--c-brief)" } as React.CSSProperties} /> : null}</span> },
-            { value: "start", label: t("app.tabs.start") },
             { value: "teams", label: t("app.tabs.teams") },
           ]}
         />
@@ -130,8 +121,7 @@ function App() {
         ) : null}
       </div>
       <div className="pad">
-        {tab === "session" ? <SessionTab state={state} selected={selected} onSelect={setSelected} onStart={() => setTab("start")} refresh={refresh} /> : null}
-        {tab === "start" ? <StartTab state={state} onStarted={(terminalId) => { setSelected(terminalId); setTab("session"); refresh(); }} /> : null}
+        {tab === "session" ? <SessionTab state={state} selected={selected} onSelect={setSelected} refresh={refresh} /> : null}
         {tab === "teams" ? <TeamsTab state={state} refresh={refresh} onEditPreset={setEditingPreset} /> : null}
       </div>
     </div>

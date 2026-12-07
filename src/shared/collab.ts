@@ -938,6 +938,24 @@ const WORDS = {
     shortened: (readOne: string) => `（以上结果和计划有删节。读取单个任务全文：${readOne}。）`,
     detail: { role: "角色", owner: "负责人", after: "依赖", addedBy: "创建者", updated: "更新于", detail: "说明", result: "结果", plan: "计划", leadSaid: "协调器", sentBack: "被打回", waiting: "等待中" },
   },
+  ru: {
+    taskState: { todo: "к выполнению", doing: "в работе", done: "готово", dropped: "снята" } as Record<TaskState, string>,
+    waitsFor: "ждёт", anyone: "любой роли", result: "результат", plan: "план", planStatus: { pending: "на утверждении", approved: "одобрен", rejected: "возвращён" } as Record<TaskPlan["status"], string>,
+    lead: "лид", sentBack: "возвращена", files: "файлы", noTasks: "На доске задач нет.", tasks: "Задачи",
+    round: "раунд", empty: "На доске нет сообщений.", noNew: (seq: number) => `Новых сообщений после #${seq} нет.`,
+    more: (seq: number) => `… есть сообщения после #${seq}; прочитай заново с since ${seq}.`,
+    inbox: (count: number) => `📬 Новых сообщений для тебя: ${count}.`,
+    requirements: "Требования", acceptance: "Критерии приёмки", constraints: "Ограничения", outOfScope: "Вне объёма",
+    memberState: { working: "работает", done: "завершил", attention: "ждёт тебя", failed: "сбой" } as Record<MemberState, string>,
+    runState: { closed: "закрыт", finished: "завершён", progress: "в процессе" },
+    run: (id: string, mode: string, pattern: string, title: string) => `Прогон ${id} (режим ${mode}, ${pattern}) «${title}»`,
+    roundOf: (round: number, rounds: number) => `раунд ${round} из ${rounds}`, batch: (round: number) => `партия ${round}`,
+    task: "задача", claims: "Заявки", noMembers: "пока нет участников", board: (count: number, unread: number) => `Доска: ${count} сообщений, ${unread} не прочитано.`,
+    mode: { team: "команда", delegation: "делегирование" } as Record<CollabMode, string>,
+    colon: ": ", comma: ", ", paren: (text: string) => ` (${text})`,
+    shortened: (readOne: string) => `(Результаты и планы здесь сокращены. Полный текст задачи: ${readOne}.)`,
+    detail: { role: "Роль", owner: "Исполнитель", after: "После", addedBy: "Добавил", updated: "Обновлено", detail: "Описание", result: "Результат", plan: "План", leadSaid: "Лид", sentBack: "Возвращена", waiting: "ждёт" },
+  },
 };
 
 /** How much of a task's result, plan and feedback its board line shows; taskDetail shows all of it. */

@@ -54,7 +54,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
 
   const settings = async (): Promise<AppState["settings"]> => {
     const read: Record<string, unknown> = (await orca.host.call<{ settings: Record<string, unknown> }>("settings.get", {}).catch(() => ({ settings: {} as Record<string, unknown> }))).settings;
-    const language = read.language === "zh" || read.language === "en" ? read.language : "auto";
+    const language = isPromptLanguage(read.language) ? read.language : "auto";
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
 
@@ -102,7 +102,24 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   // ----- Agent status
   // Chats in workspaces with exactly one team file become that team's lead automatically: the user opens a chat and
   // just writes requests, and the lead decides per request whether to start members (see the team's mode).
+  // A chat created in a workspace made just now becomes a lead at once, before its first message; in older workspaces
+  // a person's own prompts are never hooked, so the first message (the "working" state) is the signal to adopt.
   const autoAdoptedChats = new Set<string>();
+  const freshTeamWorkspaces = new Map<string, number>();
+  const FRESH_WINDOW = 30 * 60_000;
+  orca.hooks.on("workspace.create.after", (event, next) => {
+    void (async () => {
+      try {
+        if (event.kind !== "folder" || !event.workspaceId || !event.path) return;
+        const files = (await teamFiles(event.path)).filter((entry): entry is typeof entry & { team: Team } => entry.team != null);
+        if (files.length !== 1 || !files[0].team.roles.length) return;
+        freshTeamWorkspaces.set(event.workspaceId, Date.now() + FRESH_WINDOW);
+      } catch (error) {
+        orca.log(`fresh team workspace: ${String(error)}`);
+      }
+    })();
+    return next(event);
+  });
   orca.events.on("agent.status.changed", (payload) => {
     // A chat's status carries no terminal id: its pane key names the chat.
     const terminalId = OrcaAdapter.handleOf(payload) ?? undefined;
@@ -113,11 +130,16 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     adapter.noteStatus({ ...payload, terminalId });
     void onAgentStatus({ ...payload, terminalId }).catch((error) => orca.log(`status: ${String(error)}`));
     if (terminalId && isChatHandle(terminalId) && !autoAdoptedChats.has(terminalId)) {
+      const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
+      const freshUntil = workspaceId ? freshTeamWorkspaces.get(workspaceId) : undefined;
+      const fresh = typeof freshUntil === "number" && freshUntil > Date.now();
+      // Adopting an idle chat on mere browsing would drag old conversations into teams: the user's first message
+      // ("working") is the signal, except in workspaces created just now, where any event adopts at once.
+      if (!fresh && payload.state !== "working") return;
       autoAdoptedChats.add(terminalId);
       void (async () => {
         try {
           if (store.lead(terminalId) || store.member(terminalId)) return;
-          const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
           if (!workspaceId) return;
           const row = (await adapter.listWorkspaces().catch(() => [])).find((entry) => entry.id === workspaceId);
           const path = workspaceParts(workspaceId).path ?? row?.path ?? null;

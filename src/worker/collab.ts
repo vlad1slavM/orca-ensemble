@@ -2035,7 +2035,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
   };
 }
 
-const TOOLSETS: Record<PromptLanguage, { lead: ToolDef[]; member: ToolDef[] }> = { en: buildTools("en"), zh: buildTools("zh") };
+const TOOLSETS: Record<PromptLanguage, { lead: ToolDef[]; member: ToolDef[] }> = { en: buildTools("en"), zh: buildTools("zh"), ru: buildTools("ru") };
 
 /** The tools of the given language; English when an agent carries no language label. */
 export function toolsFor(language: string | null | undefined): { lead: ToolDef[]; member: ToolDef[] } {

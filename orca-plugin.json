@@ -105,6 +105,9 @@
       },
       {
         "event": "agent.prompt.before"
+      },
+      {
+        "event": "workspace.create.after"
       }
     ],
     "settings": [

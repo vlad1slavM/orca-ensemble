@@ -93,12 +93,13 @@ export const PLUGIN_MESSAGE_PREFIX = "[ensemble]";
 export const LEGACY_MESSAGE_PREFIX = "[agent-team]";
 
 /** Languages the plugin writes agent instructions in; the agents reply in it too. */
-export const PROMPT_LANGUAGES = ["zh", "en"] as const;
+export const PROMPT_LANGUAGES = ["zh", "en", "ru"] as const;
 export type PromptLanguage = (typeof PROMPT_LANGUAGES)[number];
 
-/** The prompt language for an app locale such as `zh-CN`: Chinese for Chinese, else English. */
+/** The prompt language for an app locale such as `zh-CN` or `ru-RU`: Chinese for Chinese, Russian for Russian, else English. */
 export function languageFromLocale(locale: string | null | undefined): PromptLanguage {
-  return (locale ?? "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const value = (locale ?? "").toLowerCase();
+  return value.startsWith("zh") ? "zh" : value.startsWith("ru") ? "ru" : "en";
 }
 
 export function isPromptLanguage(value: unknown): value is PromptLanguage {
