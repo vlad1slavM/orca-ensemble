@@ -253,11 +253,11 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   let started: { terminalId: string; surface: Surface; note: LaunchNote };
   try {
     // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error) {
     if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -295,7 +295,9 @@ async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId:
   if (!orcaRun) return null;
   if (teamRun.orcaRunId !== orcaRun) await store.mutate(teamRun.id, (current) => ({ ...current, orcaRunId: orcaRun }));
   // The spec is the role, not the task: Orca queues it as another turn, and the task is already in the launch prompt.
-  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path });
+  // Orca's orchestration resolves the workspace by path, which fails when several instances share one folder; when it
+  // fails here the plugin dispatches the member itself (see the null handling below).
+  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path }).catch(() => null);
   if (!dispatch) return lang === "zh" ? `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。` : `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`;
   const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
   if (live && live.state !== "working" && live.state !== "attention") {
