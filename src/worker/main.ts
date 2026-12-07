@@ -4,9 +4,12 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isChatHandle } from "../shared/agents";
 import { toJson } from "../shared/json";
-import { PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
-import { dataDir, otherVersions, socketPath, versionDataDir } from "../shared/paths";
+import { isPromptLanguage, languageFromLocale, PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
+import { baseName, dataDir, otherVersions, socketPath, versionDataDir } from "../shared/paths";
+import { promptsFor } from "../shared/prompts";
+import { checkTeam, type Team } from "../shared/team";
 import type { ShimExec, ShimExecResult, ShimRequest } from "../shared/ipc";
 import type { Caller } from "./caller";
 import type { AppState } from "../shared/views";
@@ -15,11 +18,11 @@ import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
 import { installClientCommand, removeCurrent, writeCurrent } from "./client-install";
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
-import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
+import { onAgentLaunch, onAgentPrompt, workspaceParts, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
 import { adoptEarlierState } from "./migrate";
 import { Store } from "./store";
-import { teamOfLead } from "./teams";
+import { teamOfLead, teamFiles } from "./teams";
 
 const pluginRoot = (() => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -97,6 +100,9 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   void updateStatusBar();
 
   // ----- Agent status
+  // Chats in workspaces with exactly one team file become that team's lead automatically: the user opens a chat and
+  // just writes requests, and the lead decides per request whether to start members (see the team's mode).
+  const autoAdoptedChats = new Set<string>();
   orca.events.on("agent.status.changed", (payload) => {
     // A chat's status carries no terminal id: its pane key names the chat.
     const terminalId = OrcaAdapter.handleOf(payload) ?? undefined;
@@ -106,6 +112,38 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     }
     adapter.noteStatus({ ...payload, terminalId });
     void onAgentStatus({ ...payload, terminalId }).catch((error) => orca.log(`status: ${String(error)}`));
+    if (terminalId && isChatHandle(terminalId) && !autoAdoptedChats.has(terminalId)) {
+      autoAdoptedChats.add(terminalId);
+      void (async () => {
+        try {
+          if (store.lead(terminalId) || store.member(terminalId)) return;
+          const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
+          if (!workspaceId) return;
+          const row = (await adapter.listWorkspaces().catch(() => [])).find((entry) => entry.id === workspaceId);
+          const path = workspaceParts(workspaceId).path ?? row?.path ?? null;
+          if (!path) return;
+          const files = (await teamFiles(path)).filter((entry): entry is typeof entry & { team: Team } => entry.team != null);
+          // Exactly one team with fixed roles: anything else stays a plain chat (no team file, an ambiguous choice,
+          // or a role-less team cannot be run reliably without a conversation first).
+          if (files.length !== 1) return;
+          const parsed = files[0].team;
+          if (!parsed.roles.length) return;
+          const checked = checkTeam(parsed);
+          if (!checked.ok) return;
+          const appSettings = await settings();
+          const language = isPromptLanguage(parsed.language) ? parsed.language : appSettings.language === "auto" ? languageFromLocale(locale) : appSettings.language;
+          const team = { ...checked.team, language };
+          await store.setLead({ terminalId, workspaceId, path, projectId: null, projectName: baseName(path), source: { kind: "file", file: files[0].file }, team, language, mode: null, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
+          const prompts = promptsFor(language);
+          const text = `${prompts.chatNote(adapter.teamBin)}\n\n${prompts.leadStartPrompt(team, files[0].file, "")}`;
+          const sent = await adapter.sendIfIdle(terminalId, text);
+          if (!sent) await adapter.send(terminalId, text);
+          orca.log(`auto-adopted chat as lead of "${team.name}" at ${path}`);
+        } catch (error) {
+          orca.log(`auto-adopt: ${String(error)}`);
+        }
+      })();
+    }
   });
   orca.events.on("workspace.removed", (payload: { workspaceId: string; path: string }) => {
     void (async () => {
@@ -135,7 +173,12 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       const row = adapter.agents.get(terminalId);
       const context = await adapter.focusedWorkspace().catch(() => null);
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
-      const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
+      // A folder workspace id (`folder:<uuid>`) carries no path: look it up when a directive needs it.
+      let path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
+      if (!path && workspaceId) {
+        const known = await adapter.listWorkspaces().catch(() => []);
+        path = known.find((entry) => entry.id === workspaceId)?.path ?? null;
+      }
       return path ? { workspaceId, path } : null;
     }).catch(() => null);
     return next(changedPrompt ?? event);

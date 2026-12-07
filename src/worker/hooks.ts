@@ -89,7 +89,7 @@ export interface HookDeps {
 }
 
 /** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
-function workspaceParts(workspaceId: string | null): { projectId: string | null; path: string | null } {
+export function workspaceParts(workspaceId: string | null): { projectId: string | null; path: string | null } {
   if (!workspaceId) return { projectId: null, path: null };
   const at = workspaceId.indexOf("::");
   return at < 0 ? { projectId: null, path: null } : { projectId: workspaceId.slice(0, at), path: workspaceId.slice(at + 2) };
@@ -190,7 +190,14 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   } else {
     const settings = await deps.settings();
     const directive = settings.directive ? parseDirective(word) : null;
-    const parts = workspaceParts(event.workspaceId);
+    // A folder workspace id (`folder:<uuid>`) carries no path: look the path up when the directive needs it and the
+    // launch happened in such an instance (several instances may share one folder path).
+    let parts = workspaceParts(event.workspaceId);
+    if (directive && !parts.path && event.workspaceId) {
+      const known = await deps.orca.host.call<{ workspaces: { id: string; path: string }[] }>("workspace.list", {}).catch(() => null);
+      const hit = known?.workspaces?.find((row) => row.id === event.workspaceId);
+      if (hit?.path) parts = { projectId: null, path: hit.path };
+    }
     if (directive && parts.path) {
       const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: event.workspaceId, path: parts.path, agent: event.agent, directive });
       if (made) {
