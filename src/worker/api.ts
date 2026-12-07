@@ -10,7 +10,7 @@ import { teamFileName, TEAMS_DIR, KNOWN_AGENTS } from "../shared/team";
 import { blankTeam, checkTeam, newPresetId, teamTitle, type Preset, type Team } from "../shared/team";
 import type { AppState, LeadView, PendingBriefView, ProjectView, RunDetail, RunView, StartInput } from "../shared/views";
 import type { OrcaAdapter } from "./adapter";
-import { surfaceOf, type Surface } from "../shared/agents";
+import { surfaceOf, isChatHandle, type Surface } from "../shared/agents";
 import { LaunchRefused, type LaunchNote } from "./adapter";
 import { advance, resolveModel } from "./collab";
 import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
@@ -322,8 +322,13 @@ export function createApi(deps: ApiDeps) {
     team = { ...team, language };
     await store.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: baseName(input.path), source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null });
     const label = picked.source.kind === "file" ? picked.source.file : `the team "${teamTitle(team)}"`;
-    const sent = await adapter.sendIfIdle(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
-    if (!sent) await adapter.send(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
+    // A chat has no launch hook, so `agent-team` is not on its PATH: chats get the command's full path first.
+    const leadText = promptsFor(language).leadStartPrompt(team, label, "");
+    const adoptPrompt = isChatHandle(input.terminalId) ? `${promptsFor(language).chatNote(adapter.teamBin)}
+
+${leadText}` : leadText;
+    const sent = await adapter.sendIfIdle(input.terminalId, adoptPrompt);
+    if (!sent) await adapter.send(input.terminalId, adoptPrompt);
     return { ok: true };
   }
 
