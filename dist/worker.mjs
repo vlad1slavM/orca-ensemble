@@ -12,6 +12,116 @@ import { homedir as homedir5 } from "node:os";
 import { dirname as dirname4, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// src/shared/agents.ts
+var SURFACES = ["chat", "terminal"];
+var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
+var TERMINAL_ONLY = /* @__PURE__ */ new Set(["pi"]);
+var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
+var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
+function surfaceOf(runtime) {
+  const agent = runtime.agent.trim();
+  if (TERMINAL_ONLY.has(agent)) return "terminal";
+  if (runtime.surface === "chat") return "chat";
+  if (!canChat(agent)) return "terminal";
+  return runtime.surface ?? "chat";
+}
+var CHAT_HANDLE_PREFIX = "structured-agent-session-";
+var isChatHandle = (handle) => !!handle && handle.startsWith(CHAT_HANDLE_PREFIX);
+var chatSessionId = (handle) => handle.slice(CHAT_HANDLE_PREFIX.length);
+function chatHandleFromPaneKey(paneKey) {
+  if (!paneKey || !paneKey.startsWith(CHAT_HANDLE_PREFIX)) return null;
+  const at = paneKey.indexOf(":");
+  return at < 0 ? paneKey : paneKey.slice(0, at);
+}
+var CLI_MODEL_FLAGS = {
+  pi: { model: "--model", effort: "--thinking" }
+};
+function cliModelArgs(agent, model, effort) {
+  const flags = CLI_MODEL_FLAGS[agent.trim()];
+  if (!flags || !model) return null;
+  return [flags.model, model, ...effort && flags.effort ? [flags.effort, effort] : []];
+}
+var FULL_ACCESS_ARGS = {
+  claude: "--dangerously-skip-permissions",
+  codebuddy: "--dangerously-skip-permissions",
+  codex: "--dangerously-bypass-approvals-and-sandbox",
+  gemini: "--yolo",
+  cursor: "--yolo",
+  kimi: "--auto",
+  opencode: "--auto",
+  antigravity: "--dangerously-skip-permissions",
+  zcode: "--mode yolo",
+  "qwen-code": "--approval-mode yolo",
+  droid: "--auto high",
+  grok: "--permission-mode bypassPermissions",
+  kiro: "--trust-all-tools",
+  hermes: "--yolo",
+  copilot: "--yolo"
+};
+var AUTO_ARGS = {
+  claude: "--permission-mode auto",
+  codex: "--approve-for-me"
+};
+var wordsOf = (args) => args.split(/\s+/).filter(Boolean);
+var indexOfRun = (words, run, text2) => words.findIndex((_, at) => run.every((word, k) => at + k < words.length && text2(words[at + k]) === word));
+var PLAIN = { text: (word) => word, make: (text2) => text2 };
+function withFullAccess(agent, words, before, kind = PLAIN) {
+  const full = FULL_ACCESS_ARGS[agent.trim()];
+  if (!full) return { words: [...words], added: 0 };
+  const yolo = wordsOf(full);
+  if (indexOfRun(words, yolo, kind.text) >= 0) return { words: [...words], added: 0 };
+  let next = [...words];
+  let at = before;
+  const auto = AUTO_ARGS[agent.trim()] ? wordsOf(AUTO_ARGS[agent.trim()]) : [];
+  const autoAt = auto.length ? indexOfRun(next, auto, kind.text) : -1;
+  if (autoAt > 0) {
+    next.splice(autoAt, auto.length);
+    if (autoAt < at) at -= auto.length;
+  }
+  next = [...next.slice(0, at), ...yolo.map(kind.make), ...next.slice(at)];
+  return { words: next, added: next.length - words.length };
+}
+function parsePiModels(output) {
+  const models = [];
+  for (const line of output.split("\n")) {
+    const columns = line.trim().split(/\s{2,}/);
+    if (columns.length < 2 || columns[0] === "provider") continue;
+    const [provider, model] = columns;
+    if (!provider || !model || /\s/.test(provider) || /\s/.test(model)) continue;
+    models.push(`${provider}/${model}`);
+  }
+  return [...new Set(models)];
+}
+function parseOmpModels(output) {
+  let catalog;
+  try {
+    catalog = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  const rows = catalog?.models;
+  if (!Array.isArray(rows)) return null;
+  const selectors = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    const selector = row?.selector;
+    if (typeof selector === "string" && selector.trim()) selectors.add(selector.trim());
+  }
+  return [...selectors];
+}
+function resolvePiModel(model, known) {
+  const wanted = model.trim();
+  if (!known.length) return { ok: true, model: wanted };
+  const lower = wanted.toLowerCase();
+  const exact = known.find((entry) => entry.toLowerCase() === lower);
+  if (exact) return { ok: true, model: exact };
+  const byId = known.filter((entry) => entry.slice(entry.indexOf("/") + 1).toLowerCase() === lower);
+  if (byId.length === 1) return { ok: true, model: byId[0] };
+  if (byId.length > 1) return { ok: false, error: "ambiguous", matches: byId };
+  if (wanted.includes("/")) return { ok: true, model: wanted };
+  const near = known.filter((entry) => entry.toLowerCase().includes(lower)).slice(0, 8);
+  return { ok: false, error: "unknown", matches: near };
+}
+
 // src/shared/json.ts
 function toJson(value) {
   return value === void 0 ? value : JSON.parse(JSON.stringify(value));
@@ -149,623 +259,31 @@ var ENV = {
   node: "AGENT_TEAM_NODE"
 };
 
-// src/worker/adapter.ts
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir as homedir2, platform } from "node:os";
-import { delimiter, dirname, join as join2, posix as posix2, win32 as win322 } from "node:path";
-
-// src/shared/agents.ts
-var SURFACES = ["chat", "terminal"];
-var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
-var TERMINAL_ONLY = /* @__PURE__ */ new Set(["pi"]);
-var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
-var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
-function surfaceOf(runtime) {
-  const agent = runtime.agent.trim();
-  if (TERMINAL_ONLY.has(agent)) return "terminal";
-  if (runtime.surface === "chat") return "chat";
-  if (!canChat(agent)) return "terminal";
-  return runtime.surface ?? "chat";
-}
-var CHAT_HANDLE_PREFIX = "structured-agent-session-";
-var isChatHandle = (handle) => !!handle && handle.startsWith(CHAT_HANDLE_PREFIX);
-var chatSessionId = (handle) => handle.slice(CHAT_HANDLE_PREFIX.length);
-function chatHandleFromPaneKey(paneKey) {
-  if (!paneKey || !paneKey.startsWith(CHAT_HANDLE_PREFIX)) return null;
-  const at = paneKey.indexOf(":");
-  return at < 0 ? paneKey : paneKey.slice(0, at);
-}
-var CLI_MODEL_FLAGS = {
-  pi: { model: "--model", effort: "--thinking" }
-};
-function cliModelArgs(agent, model, effort) {
-  const flags = CLI_MODEL_FLAGS[agent.trim()];
-  if (!flags || !model) return null;
-  return [flags.model, model, ...effort && flags.effort ? [flags.effort, effort] : []];
-}
-var FULL_ACCESS_ARGS = {
-  claude: "--dangerously-skip-permissions",
-  codebuddy: "--dangerously-skip-permissions",
-  codex: "--dangerously-bypass-approvals-and-sandbox",
-  gemini: "--yolo",
-  cursor: "--yolo",
-  kimi: "--auto",
-  opencode: "--auto",
-  antigravity: "--dangerously-skip-permissions",
-  zcode: "--mode yolo",
-  "qwen-code": "--approval-mode yolo",
-  droid: "--auto high",
-  grok: "--permission-mode bypassPermissions",
-  kiro: "--trust-all-tools",
-  hermes: "--yolo",
-  copilot: "--yolo"
-};
-var AUTO_ARGS = {
-  claude: "--permission-mode auto",
-  codex: "--approve-for-me"
-};
-var wordsOf = (args) => args.split(/\s+/).filter(Boolean);
-var indexOfRun = (words, run, text2) => words.findIndex((_, at) => run.every((word, k) => at + k < words.length && text2(words[at + k]) === word));
-var PLAIN = { text: (word) => word, make: (text2) => text2 };
-function withFullAccess(agent, words, before, kind = PLAIN) {
-  const full = FULL_ACCESS_ARGS[agent.trim()];
-  if (!full) return { words: [...words], added: 0 };
-  const yolo = wordsOf(full);
-  if (indexOfRun(words, yolo, kind.text) >= 0) return { words: [...words], added: 0 };
-  let next = [...words];
-  let at = before;
-  const auto = AUTO_ARGS[agent.trim()] ? wordsOf(AUTO_ARGS[agent.trim()]) : [];
-  const autoAt = auto.length ? indexOfRun(next, auto, kind.text) : -1;
-  if (autoAt > 0) {
-    next.splice(autoAt, auto.length);
-    if (autoAt < at) at -= auto.length;
-  }
-  next = [...next.slice(0, at), ...yolo.map(kind.make), ...next.slice(at)];
-  return { words: next, added: next.length - words.length };
-}
-function parsePiModels(output) {
-  const models = [];
-  for (const line of output.split("\n")) {
-    const columns = line.trim().split(/\s{2,}/);
-    if (columns.length < 2 || columns[0] === "provider") continue;
-    const [provider, model] = columns;
-    if (!provider || !model || /\s/.test(provider) || /\s/.test(model)) continue;
-    models.push(`${provider}/${model}`);
-  }
-  return [...new Set(models)];
-}
-function parseOmpModels(output) {
-  let catalog;
-  try {
-    catalog = JSON.parse(output);
-  } catch {
-    return null;
-  }
-  const rows = catalog?.models;
-  if (!Array.isArray(rows)) return null;
-  const selectors = /* @__PURE__ */ new Set();
-  for (const row of rows) {
-    const selector = row?.selector;
-    if (typeof selector === "string" && selector.trim()) selectors.add(selector.trim());
-  }
-  return [...selectors];
-}
-function resolvePiModel(model, known) {
-  const wanted = model.trim();
-  if (!known.length) return { ok: true, model: wanted };
-  const lower = wanted.toLowerCase();
-  const exact = known.find((entry) => entry.toLowerCase() === lower);
-  if (exact) return { ok: true, model: exact };
-  const byId = known.filter((entry) => entry.slice(entry.indexOf("/") + 1).toLowerCase() === lower);
-  if (byId.length === 1) return { ok: true, model: byId[0] };
-  if (byId.length > 1) return { ok: false, error: "ambiguous", matches: byId };
-  if (wanted.includes("/")) return { ok: true, model: wanted };
-  const near = known.filter((entry) => entry.toLowerCase().includes(lower)).slice(0, 8);
-  return { ok: false, error: "unknown", matches: near };
-}
-
-// src/worker/caller.ts
-import { AsyncLocalStorage } from "node:async_hooks";
-var callers = new AsyncLocalStorage();
-function asCaller(caller, work) {
-  return caller ? callers.run(caller, work) : work();
-}
-function currentCaller() {
-  return callers.getStore() ?? null;
-}
-function callerIs(handle) {
-  const caller = currentCaller();
-  return caller && handle && caller.handle === handle ? caller : null;
-}
-
-// src/worker/adapter.ts
-var LaunchRefused = class extends Error {
-  constructor(reason, message) {
-    super(message);
-    this.reason = reason;
-  }
-};
-function launchRefusal(message) {
-  if (/can['’]t open as a chat|cannot open as a chat|no structured session/i.test(message)) return "chat";
-  if (/only supports --model and --effort in chat mode/i.test(message)) return "model-chat";
-  if (/does not support launch-time model selection/i.test(message)) return "model";
-  return null;
-}
-function profileFromParent() {
-  if (platform() === "win32") return null;
-  try {
-    const args = execFileSync("ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8" });
-    const match = args.match(/--user-data-dir=(\S+)/);
-    return match?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-function defaultProfile() {
-  if (platform() === "darwin") return join2(homedir2(), "Library", "Application Support", "orca");
-  if (platform() === "win32") return join2(process.env.APPDATA ?? join2(homedir2(), "AppData", "Roaming"), "orca");
-  return join2(process.env.XDG_CONFIG_HOME ?? join2(homedir2(), ".config"), "orca");
-}
-function cliBeside(execPath, os = platform()) {
-  const name2 = orcaCliName(os);
-  if (os === "win32") {
-    const cli = join2(dirname(execPath), "resources", "bin", name2);
-    return existsSync(cli) ? cli : null;
-  }
-  const marker = ".app/Contents/";
-  const at = execPath.indexOf(marker);
-  if (at >= 0) {
-    const cli = join2(execPath.slice(0, at + marker.length), "Resources", "bin", name2);
-    if (existsSync(cli)) return cli;
-  }
-  for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
-    for (const candidate of [join2(dir, "resources", "bin", name2), join2(dir, "bin", name2)]) if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-function cliFromEnv(env = process.env, os = platform()) {
-  const name2 = orcaCliName(os);
-  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join2(env.ORCA_CLI_BIN_DIR, name2) : null]) if (candidate && existsSync(candidate)) return candidate;
-  return null;
-}
-function cliOnPath(env = process.env, os = platform()) {
-  if (os === "win32") return null;
-  const name2 = orcaCliName(os);
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join2(dir, name2);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-var WINDOWS_ENV = /* @__PURE__ */ new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
-function windowsVar(env, name2) {
-  const upper = name2.toUpperCase();
-  return Object.entries(env).find(([key2, value]) => key2.toUpperCase() === upper && value)?.[1];
-}
-function cliCommand(cli, args, profile, os = platform(), env = process.env) {
-  if (os !== "win32") {
-    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix2.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
-  }
-  const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
-  const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
-  const path = [win322.dirname(cli), win322.join(systemRoot, "System32"), systemRoot].join(";");
-  return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
-}
-function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
-  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
-  const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
-  return { file: shell, args: ["-lc", line] };
-}
-var OrcaAdapter = class _OrcaAdapter {
-  constructor(orca2) {
-    this.orca = orca2;
-    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
-    const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
-    this.pinned = !!fromOrca;
-    this.profile = fromOrca ?? profileFromParent();
-  }
-  /** Agents by terminal id, kept from agent.status.changed and agents.list. */
-  agents = /* @__PURE__ */ new Map();
-  /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
-  chatsBySession = /* @__PURE__ */ new Map();
-  /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
-  chatHome = () => null;
-  /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
-  chatLead = () => null;
-  /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
-  teamBin = "agent-team";
-  cli;
-  profile;
-  /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
-  pinned;
-  /** The profile an agent's shell reported; it wins over a guess, never over the one Orca named. */
-  learnProfile(userDataPath) {
-    if (!this.pinned && userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
-  }
-  get cliPath() {
-    return this.cli;
-  }
-  /** The profile folder of the Orca this worker runs in: the one learned or guessed, else the platform default. */
-  get profilePath() {
-    return this.profile ?? defaultProfile();
-  }
-  /**
-   * Runs `orca <args> --json` as the agent `as` when that agent's command is being handled (from its own shell: Orca
-   * knows it as the one acting, and a launch shows in its chat as a handoff), else as the plugin.
-   */
-  cliAs(as, args, timeoutMs = 6e4) {
-    const caller = callerIs(as);
-    return caller ? caller.exec(args, timeoutMs) : this.runCli(args, timeoutMs);
-  }
-  /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
-  runCli(args, timeoutMs = 6e4) {
-    const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
-    const run = cliCommand(cli, [...args, "--json"], this.profilePath);
-    return new Promise((resolve, reject) => {
-      try {
-        execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
-          let parsed = null;
-          try {
-            parsed = JSON.parse(stdout);
-          } catch {
-          }
-          if (parsed?.ok) return resolve(parsed.result);
-          const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
-          reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
-        });
-      } catch (error2) {
-        const tooLong = commandLineTooLong(error2, platform());
-        reject(tooLong ? new Error(tooLong) : error2);
-      }
-    });
-  }
-  /**
-   * Runs `orca <args>` and resolves with its output when the command succeeds, without expecting JSON: for capability
-   * probes such as `orchestration worker-start --help`, which prints help text and exits 0.
-   */
-  rawCli(args, timeoutMs = 6e4) {
-    const cli = this.cli;
-    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
-    const run = cliCommand(cli, args, this.profilePath);
-    return new Promise((resolve, reject) => {
-      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
-    });
-  }
-  // ----- Agents and terminals
-  /** The terminal or chat a status event is about: chats come with a pane key only. */
-  static handleOf(payload) {
-    return payload.terminalId ?? chatHandleFromPaneKey(payload.paneKey);
-  }
-  noteStatus(payload) {
-    const handle = _OrcaAdapter.handleOf(payload);
-    if (!handle) return;
-    if (payload.sessionId && isChatHandle(handle)) this.chatsBySession.set(payload.sessionId, handle);
-    const was = this.agents.get(handle);
-    this.agents.set(handle, {
-      terminalId: handle,
-      title: payload.title ?? was?.title ?? null,
-      agent: was?.agent ?? null,
-      state: payload.state,
-      stateStartedAt: payload.mainAgent?.stateStartedAt ?? Date.now(),
-      sessionId: payload.sessionId ?? was?.sessionId ?? null,
-      workspaceId: payload.workspaceId,
-      workspaceListId: payload.workspaceListId ?? was?.workspaceListId,
-      at: Date.now()
-    });
-  }
-  /** Marks an agent working: it is running a command, so it is in a turn. */
-  noteWorking(terminalId) {
-    const was = this.agents.get(terminalId);
-    if (was) this.agents.set(terminalId, { ...was, state: "working", at: Date.now() });
-  }
-  stateOf(terminalId) {
-    return this.agents.get(terminalId)?.state ?? null;
-  }
-  /** Idle: waiting for input. Unknown counts as not idle, so nothing is typed into an agent mid-turn. */
-  isIdle(terminalId) {
-    const state = this.stateOf(terminalId);
-    return state === "done" || state === "waiting";
-  }
-  /** Agents of a workspace. Before host API 1.10, agents.list knows only the focused workspace. */
-  async listAgents(workspaceId) {
-    const scoped = workspaceId && (this.orca.api.major > 1 || this.orca.api.minor >= 10);
-    try {
-      const listed = await this.orca.host.call("agents.list", scoped ? { workspaceId } : {});
-      const result = { agents: listed.agents.map((row) => row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId) }) };
-      if (scoped || !workspaceId) return result.agents;
-      const focused = await this.focusedWorkspace().catch(() => null);
-      const same = (a, b) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
-      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
-    } catch {
-      return [];
-    }
-  }
-  /**
-   * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
-   * idle when its terminal printed nothing for a while, else working. Cached for 10 s; null when the terminal is gone.
-   */
-  probes = /* @__PURE__ */ new Map();
-  async probeState(terminalId) {
-    const known = this.agents.get(terminalId);
-    if (known) return known.state;
-    if (isChatHandle(terminalId)) return null;
-    const cached2 = this.probes.get(terminalId);
-    if (cached2 && Date.now() - cached2.at < 1e4) return cached2.state;
-    let state = null;
-    try {
-      const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
-      const quiet = Date.now() - (result.terminal.lastOutputAt ?? 0);
-      state = result.terminal.connected === false ? null : quiet > 15e3 ? "done" : "working";
-    } catch {
-      state = null;
-    }
-    this.probes.set(terminalId, { at: Date.now(), state });
-    return state;
-  }
-  async listWorkspaces() {
-    const result = await this.orca.host.call("workspace.list", {});
-    return result.workspaces;
-  }
-  async focusedWorkspace() {
-    return this.orca.host.call("workspace.readContext", {});
-  }
-  async readTerminal(terminalId, maxLines = 400) {
-    if (isChatHandle(terminalId)) return [];
-    try {
-      const result = await this.orca.host.call("terminal.read", { terminalId, maxLines });
-      return result.lines;
-    } catch {
-      return [];
-    }
-  }
-  /** Chats that refused mail as gone: their tab was closed. */
-  goneChats = /* @__PURE__ */ new Set();
-  /**
-   * Whether a chat is still open: Orca lists the agents of its workspace by session, so a chat whose session no longer
-   * shows (and that said nothing for a minute) was closed. Without a way to tell, it counts as open.
-   */
-  async chatAlive(handle) {
-    if (this.goneChats.has(handle)) return false;
-    const known = this.agents.get(handle);
-    const scoped = this.orca.api.major > 1 || this.orca.api.minor >= 10;
-    if (!known?.sessionId || !known.workspaceId || !scoped || Date.now() - known.at < 6e4) return true;
-    const rows = await this.listAgents(known.workspaceId);
-    return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
-  }
-  /** Whether the terminal (or chat) still runs; a closed one is gone for good. */
-  async terminalAlive(terminalId) {
-    if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
-    try {
-      const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
-      return result.terminal.status !== "exited";
-    } catch (error2) {
-      return !/not.found|unknown|no terminal|exited/i.test(String(error2.message));
-    }
-  }
-  /** Types text into an agent and submits it, when it is idle; returns whether it went in. */
-  async sendIfIdle(terminalId, text2) {
-    if (!this.isIdle(terminalId)) return false;
-    return this.send(terminalId, text2);
-  }
-  /** Types text into an agent's terminal and submits it, wherever the terminal is; a chat gets it as Orca mail. */
-  async send(terminalId, text2) {
-    if (isChatHandle(terminalId)) return this.mail(terminalId, text2);
-    try {
-      const result = await this.runCli(["terminal", "send", "--terminal", terminalId, "--text", text2, "--enter"], 3e4);
-      if (result.send.accepted) this.noteWorking(terminalId);
-      return result.send.accepted;
-    } catch {
-      try {
-        const result = await this.orca.host.call("terminal.sendText", { terminalId, text: text2, enter: true });
-        if (result.accepted) this.noteWorking(terminalId);
-        return result.accepted;
-      } catch {
-        return false;
-      }
-    }
-  }
-  /** A launch's CLI call (as the lead when it is the one calling), with Orca's refusals as LaunchRefused. */
-  async launchCli(args, timeoutMs, as) {
-    try {
-      return await this.cliAs(as, args, timeoutMs);
-    } catch (error2) {
-      const message = error2.message;
-      const refused = launchRefusal(message);
-      throw refused ? new LaunchRefused(refused, message) : error2;
-    }
-  }
-  noteLaunched(handle, agent, surface) {
-    this.agents.set(handle, { terminalId: handle, title: null, agent, state: "working", stateStartedAt: Date.now(), workspaceId: null, at: Date.now() });
-    if (surface === "chat") this.goneChats.delete(handle);
-  }
-  /**
-   * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
-   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
-   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
-   */
-  async launch(input) {
-    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
-  }
-  /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
-  async launchOnce(input) {
-    const surface = input.surface ?? "terminal";
-    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
-    if (input.focus) args.push("--focus");
-    const result = await this.launchCli(args, 12e4, input.as);
-    const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
-    if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
-    const ran = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
-    this.noteLaunched(terminalId, input.agent, ran);
-    return { terminalId, surface: ran };
-  }
-  /**
-   * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
-   * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
-   * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
-   */
-  async withModelFallback(input, run) {
-    const surface = input.surface ?? "terminal";
-    try {
-      return { ...await run(input), note: null };
-    } catch (error2) {
-      if (!(error2 instanceof LaunchRefused) || !input.model) throw error2;
-      if (error2.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
-        try {
-          return { ...await run({ ...input, surface: "chat", prompt: input.chatPrompt }), note: "chat" };
-        } catch (again) {
-          if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
-        }
-        return { ...await run({ ...input, model: void 0, effort: void 0, surface: "terminal" }), note: "model" };
-      }
-      if (error2.reason === "model" || error2.reason === "model-chat") return { ...await run({ ...input, model: void 0, effort: void 0 }), note: "model" };
-      throw error2;
-    }
-  }
-  /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
-  async createWorkspace(input) {
-    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
-  }
-  /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
-  async createWorkspaceOnce(input) {
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
-    if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    const result = await this.launchCli(args, 18e4, input.as);
-    const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
-    if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
-    const ran = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
-    this.noteLaunched(terminalId, input.agent, ran);
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
-  }
-  /** Names an agent's tab: a terminal's title, or a chat's name. */
-  async rename(handle, title) {
-    const args = isChatHandle(handle) ? ["chat", "rename", "--session", chatSessionId(handle), "--name", title] : ["terminal", "rename", "--terminal", handle, "--title", title];
-    await this.runCli(args).catch(() => void 0);
-  }
-  // ----- Mail to chats
-  /** The quiet terminal each workspace's mail to chats is sent from, by workspace path. */
-  senders = /* @__PURE__ */ new Map();
-  /** The terminal mail to chats in the workspace at `path` comes from, made when there is none. */
-  async sender(path) {
-    const known = this.senders.get(path);
-    if (known && await this.terminalAlive(known)) return known;
-    const note = [
-      "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
-      "Keep it open while a team works; closing it is safe, it comes back when needed.",
-      "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。"
-    ].join("\n");
-    const created = await this.runCli(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", `printf '%b
-' '${note.replace(/'/g, "")}'; exec tail -f /dev/null`], 6e4);
-    this.senders.set(path, created.terminal.handle);
-    return created.terminal.handle;
-  }
-  /**
-   * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
-   * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
-   */
-  async mail(handle, text2) {
-    const home2 = this.chatHome(handle);
-    if (!home2) return false;
-    const subject = (text2.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
-    const lead = this.chatLead(handle);
-    if (callerIs(lead)) {
-      try {
-        await this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
-        this.noteWorking(handle);
-        return true;
-      } catch {
-      }
-    }
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const from = await this.sender(home2);
-      try {
-        await this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
-        this.noteWorking(handle);
-        return true;
-      } catch (error2) {
-        const code = error2.code ?? "";
-        if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
-          this.senders.delete(home2);
-          continue;
-        }
-        if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
-        return false;
-      }
-    }
-    return false;
-  }
-  // ----- Models the host's agents can run
-  modelLists = /* @__PURE__ */ new Map();
-  /**
-   * The model selectors an agent lists, run in a login shell so its own PATH applies (cmd on Windows, where npm
-   * installs them as `.cmd` shims). OMP 19 prints them as JSON (`omp models --json`); OMP before that, and pi, print the
-   * table `--list-models` gave. Cached for 5 minutes; empty when it can't be run.
-   */
-  async agentModels(agent) {
-    const known = this.modelLists.get(agent);
-    if (known && Date.now() - known.at < 5 * 6e4) return known.models;
-    let models = agent === "omp" ? await this.ompModelSelectors() : null;
-    if (models === null) {
-      const run = listModelsCommand(agent);
-      models = await new Promise((resolve) => {
-        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
-      });
-    }
-    this.modelLists.set(agent, { at: Date.now(), models });
-    return models;
-  }
-  /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
-  ompModelSelectors() {
-    const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
-    return new Promise((resolve) => {
-      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
-    });
-  }
-  installed = null;
-  /**
-   * The agent CLIs this host has, as `orca agent installed --json` lists them (its `id`s); null when the CLI can't say.
-   * Cached for a minute: it is only read for suggestions, never to decide whether a launch works.
-   */
-  async installedAgents() {
-    if (this.installed && Date.now() - this.installed.at < 6e4) return this.installed.agents;
-    let agents = null;
-    try {
-      const result = await this.runCli(["agent", "installed"], 2e4);
-      agents = (result.agents ?? []).map((entry) => typeof entry === "string" ? entry : entry.id ?? "").filter(Boolean);
-    } catch {
-      agents = null;
-    }
-    this.installed = { at: Date.now(), agents };
-    return agents;
-  }
-  /** pi's models as `provider/id`. */
-  piModels() {
-    return this.agentModels("pi");
-  }
-  async focusTerminal(terminalId) {
-    await this.orca.host.call("terminal.focus", { terminalId }).catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId]).catch(() => void 0));
-  }
-  async closeTerminal(terminalId) {
-    await this.orca.host.call("terminal.close", { terminalId }).catch(() => this.runCli(["terminal", "close", "--terminal", terminalId]).catch(() => void 0));
-  }
-  async notify(title, body) {
-    await this.orca.host.call("notifications.show", { title, ...body ? { body: body.slice(0, 1e3) } : {} }).catch(() => void 0);
-  }
-  async openFile(workspaceId, path) {
-    await this.orca.host.call("editor.open", { workspaceId, path });
-  }
-};
-
-// src/worker/api.ts
-import { existsSync as existsSync3 } from "node:fs";
-import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join7 } from "node:path";
+// src/shared/prompt.ts
+var prompt_exports = {};
+__export(prompt_exports, {
+  assignmentPrompt: () => assignmentPrompt,
+  broadcastPrompt: () => broadcastPrompt,
+  chatNote: () => chatNote,
+  delegationTaskPrompt: () => delegationTaskPrompt,
+  leadAttentionPrompt: () => leadAttentionPrompt,
+  leadNoticePrompt: () => leadNoticePrompt,
+  leadStartPrompt: () => leadStartPrompt,
+  memberStartPrompt: () => memberStartPrompt,
+  memberSystemPrompt: () => memberSystemPrompt,
+  mentionPrompt: () => mentionPrompt,
+  modeChangedPrompt: () => modeChangedPrompt,
+  orchestratorPrompt: () => orchestratorPrompt,
+  planReviewedPrompt: () => planReviewedPrompt,
+  planWaitingPrompt: () => planWaitingPrompt,
+  roleHeader: () => roleHeader,
+  stalledLine: () => stalledLine,
+  taskReminderPrompt: () => taskReminderPrompt,
+  teamChangedMessage: () => teamChangedMessage,
+  teamKickoffPrompt: () => teamKickoffPrompt,
+  teamRoundPrompt: () => teamRoundPrompt,
+  verdictLine: () => verdictLine
+});
 
 // src/shared/collab.ts
 var MEMBER_POST_KINDS = ["update", "finding", "question", "answer", "done"];
@@ -1449,32 +967,6 @@ function confirmsBrief(conversation, after, quote) {
     return text2.includes(needle) && needle.length >= Math.min(text2.length, Math.ceil(text2.length * 0.4));
   });
 }
-
-// src/shared/prompt.ts
-var prompt_exports = {};
-__export(prompt_exports, {
-  assignmentPrompt: () => assignmentPrompt,
-  broadcastPrompt: () => broadcastPrompt,
-  chatNote: () => chatNote,
-  delegationTaskPrompt: () => delegationTaskPrompt,
-  leadAttentionPrompt: () => leadAttentionPrompt,
-  leadNoticePrompt: () => leadNoticePrompt,
-  leadStartPrompt: () => leadStartPrompt,
-  memberStartPrompt: () => memberStartPrompt,
-  memberSystemPrompt: () => memberSystemPrompt,
-  mentionPrompt: () => mentionPrompt,
-  modeChangedPrompt: () => modeChangedPrompt,
-  orchestratorPrompt: () => orchestratorPrompt,
-  planReviewedPrompt: () => planReviewedPrompt,
-  planWaitingPrompt: () => planWaitingPrompt,
-  roleHeader: () => roleHeader,
-  stalledLine: () => stalledLine,
-  taskReminderPrompt: () => taskReminderPrompt,
-  teamChangedMessage: () => teamChangedMessage,
-  teamKickoffPrompt: () => teamKickoffPrompt,
-  teamRoundPrompt: () => teamRoundPrompt,
-  verdictLine: () => verdictLine
-});
 
 // node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -8490,6 +7982,517 @@ function promptsFor(language) {
   return SETS[language ?? "en"];
 }
 
+// src/worker/adapter.ts
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir as homedir2, platform } from "node:os";
+import { delimiter, dirname, join as join2, posix as posix2, win32 as win322 } from "node:path";
+
+// src/worker/caller.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+var callers = new AsyncLocalStorage();
+function asCaller(caller, work) {
+  return caller ? callers.run(caller, work) : work();
+}
+function currentCaller() {
+  return callers.getStore() ?? null;
+}
+function callerIs(handle) {
+  const caller = currentCaller();
+  return caller && handle && caller.handle === handle ? caller : null;
+}
+
+// src/worker/adapter.ts
+var LaunchRefused = class extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+};
+function launchRefusal(message) {
+  if (/can['’]t open as a chat|cannot open as a chat|no structured session/i.test(message)) return "chat";
+  if (/only supports --model and --effort in chat mode/i.test(message)) return "model-chat";
+  if (/does not support launch-time model selection/i.test(message)) return "model";
+  return null;
+}
+function profileFromParent() {
+  if (platform() === "win32") return null;
+  try {
+    const args = execFileSync("ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8" });
+    const match = args.match(/--user-data-dir=(\S+)/);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+function defaultProfile() {
+  if (platform() === "darwin") return join2(homedir2(), "Library", "Application Support", "orca");
+  if (platform() === "win32") return join2(process.env.APPDATA ?? join2(homedir2(), "AppData", "Roaming"), "orca");
+  return join2(process.env.XDG_CONFIG_HOME ?? join2(homedir2(), ".config"), "orca");
+}
+function cliBeside(execPath, os = platform()) {
+  const name2 = orcaCliName(os);
+  if (os === "win32") {
+    const cli = join2(dirname(execPath), "resources", "bin", name2);
+    return existsSync(cli) ? cli : null;
+  }
+  const marker = ".app/Contents/";
+  const at = execPath.indexOf(marker);
+  if (at >= 0) {
+    const cli = join2(execPath.slice(0, at + marker.length), "Resources", "bin", name2);
+    if (existsSync(cli)) return cli;
+  }
+  for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
+    for (const candidate of [join2(dir, "resources", "bin", name2), join2(dir, "bin", name2)]) if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+function cliFromEnv(env = process.env, os = platform()) {
+  const name2 = orcaCliName(os);
+  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join2(env.ORCA_CLI_BIN_DIR, name2) : null]) if (candidate && existsSync(candidate)) return candidate;
+  return null;
+}
+function cliOnPath(env = process.env, os = platform()) {
+  if (os === "win32") return null;
+  const name2 = orcaCliName(os);
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join2(dir, name2);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+var WINDOWS_ENV = /* @__PURE__ */ new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"]);
+function windowsVar(env, name2) {
+  const upper = name2.toUpperCase();
+  return Object.entries(env).find(([key2, value]) => key2.toUpperCase() === upper && value)?.[1];
+}
+function cliCommand(cli, args, profile, os = platform(), env = process.env) {
+  if (os !== "win32") {
+    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix2.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+  }
+  const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
+  const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
+  const path = [win322.dirname(cli), win322.join(systemRoot, "System32"), systemRoot].join(";");
+  return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+}
+function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
+  if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
+  const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
+  return { file: shell, args: ["-lc", line] };
+}
+var OrcaAdapter = class _OrcaAdapter {
+  constructor(orca2) {
+    this.orca = orca2;
+    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
+    const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
+    this.pinned = !!fromOrca;
+    this.profile = fromOrca ?? profileFromParent();
+  }
+  /** Agents by terminal id, kept from agent.status.changed and agents.list. */
+  agents = /* @__PURE__ */ new Map();
+  /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
+  chatsBySession = /* @__PURE__ */ new Map();
+  /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
+  chatHome = () => null;
+  /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
+  chatLead = () => null;
+  /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
+  teamBin = "agent-team";
+  cli;
+  profile;
+  /** Whether Orca named the profile itself; then nothing an agent reports changes it. */
+  pinned;
+  /** The profile an agent's shell reported; it wins over a guess, never over the one Orca named. */
+  learnProfile(userDataPath) {
+    if (!this.pinned && userDataPath && userDataPath !== this.profile) this.profile = userDataPath;
+  }
+  get cliPath() {
+    return this.cli;
+  }
+  /** The profile folder of the Orca this worker runs in: the one learned or guessed, else the platform default. */
+  get profilePath() {
+    return this.profile ?? defaultProfile();
+  }
+  /**
+   * Runs `orca <args> --json` as the agent `as` when that agent's command is being handled (from its own shell: Orca
+   * knows it as the one acting, and a launch shows in its chat as a handoff), else as the plugin.
+   */
+  cliAs(as, args, timeoutMs = 6e4) {
+    const caller = callerIs(as);
+    return caller ? caller.exec(args, timeoutMs) : this.runCli(args, timeoutMs);
+  }
+  /** Runs `orca <args> --json` against the plugin's Orca; resolves with its `result`. */
+  runCli(args, timeoutMs = 6e4) {
+    const cli = this.cli;
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    const run = cliCommand(cli, [...args, "--json"], this.profilePath);
+    return new Promise((resolve, reject) => {
+      try {
+        execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(stdout);
+          } catch {
+          }
+          if (parsed?.ok) return resolve(parsed.result);
+          const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
+          reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
+        });
+      } catch (error2) {
+        const tooLong = commandLineTooLong(error2, platform());
+        reject(tooLong ? new Error(tooLong) : error2);
+      }
+    });
+  }
+  /**
+   * Runs `orca <args>` and resolves with its output when the command succeeds, without expecting JSON: for capability
+   * probes such as `orchestration worker-start --help`, which prints help text and exits 0.
+   */
+  rawCli(args, timeoutMs = 6e4) {
+    const cli = this.cli;
+    if (!cli) return Promise.reject(new Error("The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH."));
+    const run = cliCommand(cli, args, this.profilePath);
+    return new Promise((resolve, reject) => {
+      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
+    });
+  }
+  // ----- Agents and terminals
+  /** The terminal or chat a status event is about: chats come with a pane key only. */
+  static handleOf(payload) {
+    return payload.terminalId ?? chatHandleFromPaneKey(payload.paneKey);
+  }
+  noteStatus(payload) {
+    const handle = _OrcaAdapter.handleOf(payload);
+    if (!handle) return;
+    if (payload.sessionId && isChatHandle(handle)) this.chatsBySession.set(payload.sessionId, handle);
+    const was = this.agents.get(handle);
+    this.agents.set(handle, {
+      terminalId: handle,
+      title: payload.title ?? was?.title ?? null,
+      agent: was?.agent ?? null,
+      state: payload.state,
+      stateStartedAt: payload.mainAgent?.stateStartedAt ?? Date.now(),
+      sessionId: payload.sessionId ?? was?.sessionId ?? null,
+      workspaceId: payload.workspaceId,
+      workspaceListId: payload.workspaceListId ?? was?.workspaceListId,
+      at: Date.now()
+    });
+  }
+  /** Marks an agent working: it is running a command, so it is in a turn. */
+  noteWorking(terminalId) {
+    const was = this.agents.get(terminalId);
+    if (was) this.agents.set(terminalId, { ...was, state: "working", at: Date.now() });
+  }
+  stateOf(terminalId) {
+    return this.agents.get(terminalId)?.state ?? null;
+  }
+  /** Idle: waiting for input. Unknown counts as not idle, so nothing is typed into an agent mid-turn. */
+  isIdle(terminalId) {
+    const state = this.stateOf(terminalId);
+    return state === "done" || state === "waiting";
+  }
+  /** Agents of a workspace. Before host API 1.10, agents.list knows only the focused workspace. */
+  async listAgents(workspaceId) {
+    const scoped = workspaceId && (this.orca.api.major > 1 || this.orca.api.minor >= 10);
+    try {
+      const listed = await this.orca.host.call("agents.list", scoped ? { workspaceId } : {});
+      const result = { agents: listed.agents.map((row) => row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId) }) };
+      if (scoped || !workspaceId) return result.agents;
+      const focused = await this.focusedWorkspace().catch(() => null);
+      const same = (a, b) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
+      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
+   * idle when its terminal printed nothing for a while, else working. Cached for 10 s; null when the terminal is gone.
+   */
+  probes = /* @__PURE__ */ new Map();
+  async probeState(terminalId) {
+    const known = this.agents.get(terminalId);
+    if (known) return known.state;
+    if (isChatHandle(terminalId)) return null;
+    const cached2 = this.probes.get(terminalId);
+    if (cached2 && Date.now() - cached2.at < 1e4) return cached2.state;
+    let state = null;
+    try {
+      const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
+      const quiet = Date.now() - (result.terminal.lastOutputAt ?? 0);
+      state = result.terminal.connected === false ? null : quiet > 15e3 ? "done" : "working";
+    } catch {
+      state = null;
+    }
+    this.probes.set(terminalId, { at: Date.now(), state });
+    return state;
+  }
+  async listWorkspaces() {
+    const result = await this.orca.host.call("workspace.list", {});
+    return result.workspaces;
+  }
+  async focusedWorkspace() {
+    return this.orca.host.call("workspace.readContext", {});
+  }
+  async readTerminal(terminalId, maxLines = 400) {
+    if (isChatHandle(terminalId)) return [];
+    try {
+      const result = await this.orca.host.call("terminal.read", { terminalId, maxLines });
+      return result.lines;
+    } catch {
+      return [];
+    }
+  }
+  /** Chats that refused mail as gone: their tab was closed. */
+  goneChats = /* @__PURE__ */ new Set();
+  /**
+   * Whether a chat is still open: Orca lists the agents of its workspace by session, so a chat whose session no longer
+   * shows (and that said nothing for a minute) was closed. Without a way to tell, it counts as open.
+   */
+  async chatAlive(handle) {
+    if (this.goneChats.has(handle)) return false;
+    const known = this.agents.get(handle);
+    const scoped = this.orca.api.major > 1 || this.orca.api.minor >= 10;
+    if (!known?.sessionId || !known.workspaceId || !scoped || Date.now() - known.at < 6e4) return true;
+    const rows = await this.listAgents(known.workspaceId);
+    return !rows.length || rows.some((row) => row.sessionId === known.sessionId);
+  }
+  /** Whether the terminal (or chat) still runs; a closed one is gone for good. */
+  async terminalAlive(terminalId) {
+    if (isChatHandle(terminalId)) return this.chatAlive(terminalId);
+    try {
+      const result = await this.runCli(["terminal", "show", "--terminal", terminalId], 15e3);
+      return result.terminal.status !== "exited";
+    } catch (error2) {
+      return !/not.found|unknown|no terminal|exited/i.test(String(error2.message));
+    }
+  }
+  /** Types text into an agent and submits it, when it is idle; returns whether it went in. */
+  async sendIfIdle(terminalId, text2) {
+    if (!this.isIdle(terminalId)) return false;
+    return this.send(terminalId, text2);
+  }
+  /** Types text into an agent's terminal and submits it, wherever the terminal is; a chat gets it as Orca mail. */
+  async send(terminalId, text2) {
+    if (isChatHandle(terminalId)) return this.mail(terminalId, text2);
+    try {
+      const result = await this.runCli(["terminal", "send", "--terminal", terminalId, "--text", text2, "--enter"], 3e4);
+      if (result.send.accepted) this.noteWorking(terminalId);
+      return result.send.accepted;
+    } catch {
+      try {
+        const result = await this.orca.host.call("terminal.sendText", { terminalId, text: text2, enter: true });
+        if (result.accepted) this.noteWorking(terminalId);
+        return result.accepted;
+      } catch {
+        return false;
+      }
+    }
+  }
+  /** A launch's CLI call (as the lead when it is the one calling), with Orca's refusals as LaunchRefused. */
+  async launchCli(args, timeoutMs, as) {
+    try {
+      return await this.cliAs(as, args, timeoutMs);
+    } catch (error2) {
+      const message = error2.message;
+      const refused = launchRefusal(message);
+      throw refused ? new LaunchRefused(refused, message) : error2;
+    }
+  }
+  noteLaunched(handle, agent, surface) {
+    this.agents.set(handle, { terminalId: handle, title: null, agent, state: "working", stateStartedAt: Date.now(), workspaceId: null, at: Date.now() });
+    if (surface === "chat") this.goneChats.delete(handle);
+  }
+  /**
+   * Starts an agent in the workspace at `path`, as a chat or in a terminal, with an optional model, effort and first
+   * prompt. When Orca refuses the model, the launch is retried where the model works (an agent that takes one only as a
+   * chat) or without it, and `note` says which. Throws LaunchRefused when Orca refuses the surface before starting.
+   */
+  async launch(input) {
+    return this.withModelFallback(input, (reduced) => this.launchOnce({ ...input, ...reduced }));
+  }
+  /** A launch exactly as asked; a model Orca won't pass is LaunchRefused, for `launch` to retry. */
+  async launchOnce(input) {
+    const surface = input.surface ?? "terminal";
+    const worktree = input.workspaceId ?? `path:${input.path}`;
+    const args = ["agent", "launch", "--agent", input.agent, "--worktree", worktree, "--surface", surface, "--prompt", input.prompt];
+    if (input.model) args.push("--model", input.model);
+    if (input.model && input.effort) args.push("--effort", input.effort);
+    if (input.focus) args.push("--focus");
+    const result = await this.launchCli(args, 12e4, input.as);
+    const terminalId = result.outcome?.handle ?? result.agentTerminalHandle;
+    if (!terminalId) throw new Error(`Orca did not start ${input.agent}.`);
+    const ran = result.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
+    this.noteLaunched(terminalId, input.agent, ran);
+    return { terminalId, surface: ran };
+  }
+  /**
+   * A launch that keeps the model where Orca can pass it: an agent that takes a model only in its chat is started as a
+   * chat (`"chat"`); any other agent Orca won't give a model is started without it (`"model"`), and its own configured
+   * model applies. A chat refusal stays a LaunchRefused for the caller, which retries in a terminal.
+   */
+  async withModelFallback(input, run) {
+    const surface = input.surface ?? "terminal";
+    try {
+      return { ...await run(input), note: null };
+    } catch (error2) {
+      if (!(error2 instanceof LaunchRefused) || !input.model) throw error2;
+      if (error2.reason === "model-chat" && surface !== "chat" && input.chatPrompt) {
+        try {
+          return { ...await run({ ...input, surface: "chat", prompt: input.chatPrompt }), note: "chat" };
+        } catch (again) {
+          if (!(again instanceof LaunchRefused) || again.reason !== "chat") throw again;
+        }
+        return { ...await run({ ...input, model: void 0, effort: void 0, surface: "terminal" }), note: "model" };
+      }
+      if (error2.reason === "model" || error2.reason === "model-chat") return { ...await run({ ...input, model: void 0, effort: void 0 }), note: "model" };
+      throw error2;
+    }
+  }
+  /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
+  async createWorkspace(input) {
+    return this.withModelFallback(input, (reduced) => this.createWorkspaceOnce({ ...input, ...reduced }));
+  }
+  /** A worktree and its lead exactly as asked; a model Orca won't pass is LaunchRefused, for the retry above. */
+  async createWorkspaceOnce(input) {
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
+    if (input.model) args.push("--model", input.model);
+    if (input.model && input.effort) args.push("--effort", input.effort);
+    if (input.baseBranch) args.push("--base-branch", input.baseBranch);
+    const result = await this.launchCli(args, 18e4, input.as);
+    const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
+    if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
+    const ran = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
+    this.noteLaunched(terminalId, input.agent, ran);
+    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
+  }
+  /** Names an agent's tab: a terminal's title, or a chat's name. */
+  async rename(handle, title) {
+    const args = isChatHandle(handle) ? ["chat", "rename", "--session", chatSessionId(handle), "--name", title] : ["terminal", "rename", "--terminal", handle, "--title", title];
+    await this.runCli(args).catch(() => void 0);
+  }
+  // ----- Mail to chats
+  /** The quiet terminal each workspace's mail to chats is sent from, by workspace instance. */
+  senders = /* @__PURE__ */ new Map();
+  /** The terminal mail to chats in the workspace comes from, made when there is none. A folder can hold several
+   * workspace instances on one path, so the instance id addresses the terminal when known. */
+  async sender(path, workspaceId) {
+    const key2 = workspaceId ?? path;
+    const known = this.senders.get(key2);
+    if (known && await this.terminalAlive(known)) return known;
+    const note = [
+      "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
+      "Keep it open while a team works; closing it is safe, it comes back when needed.",
+      "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。"
+    ].join("\n");
+    const created = await this.runCli(["terminal", "create", "--worktree", workspaceId ?? `path:${path}`, "--title", "Ensemble", "--command", `printf '%b
+' '${note.replace(/'/g, "")}'; exec tail -f /dev/null`], 6e4);
+    this.senders.set(key2, created.terminal.handle);
+    return created.terminal.handle;
+  }
+  /**
+   * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
+   * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
+   */
+  async mail(handle, text2) {
+    const home2 = this.chatHome(handle);
+    if (!home2) return false;
+    const subject = (text2.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
+    const lead = this.chatLead(handle);
+    if (callerIs(lead)) {
+      try {
+        await this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
+        this.noteWorking(handle);
+        return true;
+      } catch {
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const from = await this.sender(home2, this.agents.get(handle)?.workspaceId ?? null);
+      try {
+        await this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2], 3e4);
+        this.noteWorking(handle);
+        return true;
+      } catch (error2) {
+        const code = error2.code ?? "";
+        if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
+          this.senders.delete(this.agents.get(handle)?.workspaceId ?? home2);
+          continue;
+        }
+        if (/session|not_found|closed/i.test(code)) this.goneChats.add(handle);
+        return false;
+      }
+    }
+    return false;
+  }
+  // ----- Models the host's agents can run
+  modelLists = /* @__PURE__ */ new Map();
+  /**
+   * The model selectors an agent lists, run in a login shell so its own PATH applies (cmd on Windows, where npm
+   * installs them as `.cmd` shims). OMP 19 prints them as JSON (`omp models --json`); OMP before that, and pi, print the
+   * table `--list-models` gave. Cached for 5 minutes; empty when it can't be run.
+   */
+  async agentModels(agent) {
+    const known = this.modelLists.get(agent);
+    if (known && Date.now() - known.at < 5 * 6e4) return known.models;
+    let models = agent === "omp" ? await this.ompModelSelectors() : null;
+    if (models === null) {
+      const run = listModelsCommand(agent);
+      models = await new Promise((resolve) => {
+        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
+      });
+    }
+    this.modelLists.set(agent, { at: Date.now(), models });
+    return models;
+  }
+  /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
+  ompModelSelectors() {
+    const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
+    return new Promise((resolve) => {
+      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
+    });
+  }
+  installed = null;
+  /**
+   * The agent CLIs this host has, as `orca agent installed --json` lists them (its `id`s); null when the CLI can't say.
+   * Cached for a minute: it is only read for suggestions, never to decide whether a launch works.
+   */
+  async installedAgents() {
+    if (this.installed && Date.now() - this.installed.at < 6e4) return this.installed.agents;
+    let agents = null;
+    try {
+      const result = await this.runCli(["agent", "installed"], 2e4);
+      agents = (result.agents ?? []).map((entry) => typeof entry === "string" ? entry : entry.id ?? "").filter(Boolean);
+    } catch {
+      agents = null;
+    }
+    this.installed = { at: Date.now(), agents };
+    return agents;
+  }
+  /** pi's models as `provider/id`. */
+  piModels() {
+    return this.agentModels("pi");
+  }
+  async focusTerminal(terminalId) {
+    await this.orca.host.call("terminal.focus", { terminalId }).catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId]).catch(() => void 0));
+  }
+  async closeTerminal(terminalId) {
+    await this.orca.host.call("terminal.close", { terminalId }).catch(() => this.runCli(["terminal", "close", "--terminal", terminalId]).catch(() => void 0));
+  }
+  async notify(title, body) {
+    await this.orca.host.call("notifications.show", { title, ...body ? { body: body.slice(0, 1e3) } : {} }).catch(() => void 0);
+  }
+  async openFile(workspaceId, path) {
+    await this.orca.host.call("editor.open", { workspaceId, path });
+  }
+};
+
+// src/worker/api.ts
+import { existsSync as existsSync3 } from "node:fs";
+import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join7 } from "node:path";
+
 // src/shared/planner.ts
 var EXAMPLE = {
   version: 1,
@@ -9331,11 +9334,11 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
   let started;
   try {
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error2) {
     if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   if (started.note) notes.push(launchNoteText(spec.agent, started.note, lang));
   const { terminalId } = started;
@@ -9360,7 +9363,7 @@ async function attachWorker(ctx, leadId, member, spec, lang) {
   const orcaRun = teamRun.orcaRunId ?? await orchestra.runFor(teamRun.id, leadId, `${teamRun.id} ${teamRun.title}`);
   if (!orcaRun) return null;
   if (teamRun.orcaRunId !== orcaRun) await store.mutate(teamRun.id, (current2) => ({ ...current2, orcaRunId: orcaRun }));
-  const dispatch2 = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path });
+  const dispatch2 = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path }).catch(() => null);
   if (!dispatch2) return lang === "zh" ? `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。` : `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`;
   const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
   if (live && live.state !== "working" && live.state !== "attention") {
@@ -11383,8 +11386,12 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     team = { ...team, language };
     await store2.setLead({ terminalId: input.terminalId, workspaceId: input.workspaceId, path: input.path, projectId: null, projectName: baseName(input.path), source: picked.source, team, language, mode: override, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
     const label = picked.source.kind === "file" ? picked.source.file : `the team "${teamTitle(team)}"`;
-    const sent = await adapter.sendIfIdle(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
-    if (!sent) await adapter.send(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
+    const leadText = promptsFor(language).leadStartPrompt(team, label, "");
+    const adoptPrompt = isChatHandle(input.terminalId) ? `${promptsFor(language).chatNote(adapter.teamBin)}
+
+${leadText}` : leadText;
+    const sent = await adapter.sendIfIdle(input.terminalId, adoptPrompt);
+    if (!sent) await adapter.send(input.terminalId, adoptPrompt);
     return { ok: true };
   }
   async function resolveTeam(choice) {
@@ -12058,7 +12065,12 @@ async function onAgentLaunch(deps, event) {
   } else {
     const settings = await deps.settings();
     const directive = settings.directive ? parseDirective(word) : null;
-    const parts = workspaceParts(event.workspaceId);
+    let parts = workspaceParts(event.workspaceId);
+    if (directive && !parts.path && event.workspaceId) {
+      const known = await deps.orca.host.call("workspace.list", {}).catch(() => null);
+      const hit = known?.workspaces?.find((row) => row.id === event.workspaceId);
+      if (hit?.path) parts = { projectId: null, path: hit.path };
+    }
     if (directive && parts.path) {
       const made = await nativeLead(deps, { terminalId: event.terminalId, workspaceId: event.workspaceId, path: parts.path, agent: event.agent, directive });
       if (made) {
@@ -12307,6 +12319,7 @@ async function activate(orca2) {
     await orca2.host.call("statusBar.update", { id: "teams", text: text2, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: zh ? "智能体团队：打开面板" : "Ensemble: open the panel", visible: true }).catch(() => void 0);
   }
   void updateStatusBar();
+  const autoAdoptedChats = /* @__PURE__ */ new Set();
   orca2.events.on("agent.status.changed", (payload) => {
     const terminalId = OrcaAdapter.handleOf(payload) ?? void 0;
     if (process.env.AGENT_TEAM_DEBUG || debugStatus) {
@@ -12315,6 +12328,38 @@ async function activate(orca2) {
     }
     adapter.noteStatus({ ...payload, terminalId });
     void onAgentStatus({ ...payload, terminalId }).catch((error2) => orca2.log(`status: ${String(error2)}`));
+    if (terminalId && isChatHandle(terminalId) && !autoAdoptedChats.has(terminalId)) {
+      autoAdoptedChats.add(terminalId);
+      void (async () => {
+        try {
+          if (store2.lead(terminalId) || store2.member(terminalId)) return;
+          const workspaceId = payload.workspaceId ?? adapter.agents.get(terminalId)?.workspaceId ?? null;
+          if (!workspaceId) return;
+          const row = (await adapter.listWorkspaces().catch(() => [])).find((entry) => entry.id === workspaceId);
+          const path = workspaceParts(workspaceId).path ?? row?.path ?? null;
+          if (!path) return;
+          const files = (await teamFiles(path)).filter((entry) => entry.team != null);
+          if (files.length !== 1) return;
+          const parsed = files[0].team;
+          if (!parsed.roles.length) return;
+          const checked = checkTeam(parsed);
+          if (!checked.ok) return;
+          const appSettings = await settings();
+          const language = isPromptLanguage(parsed.language) ? parsed.language : appSettings.language === "auto" ? languageFromLocale(locale) : appSettings.language;
+          const team = { ...checked.team, language };
+          await store2.setLead({ terminalId, workspaceId, path, projectId: null, projectName: baseName(path), source: { kind: "file", file: files[0].file }, team, language, mode: null, locked: null, roles: [], brief: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
+          const prompts = promptsFor(language);
+          const text2 = `${prompts.chatNote(adapter.teamBin)}
+
+${prompts.leadStartPrompt(team, files[0].file, "")}`;
+          const sent = await adapter.sendIfIdle(terminalId, text2);
+          if (!sent) await adapter.send(terminalId, text2);
+          orca2.log(`auto-adopted chat as lead of "${team.name}" at ${path}`);
+        } catch (error2) {
+          orca2.log(`auto-adopt: ${String(error2)}`);
+        }
+      })();
+    }
   });
   orca2.events.on("workspace.removed", (payload) => {
     void (async () => {
@@ -12342,7 +12387,11 @@ async function activate(orca2) {
       const row = adapter.agents.get(terminalId);
       const context = await adapter.focusedWorkspace().catch(() => null);
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
-      const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
+      let path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
+      if (!path && workspaceId) {
+        const known = await adapter.listWorkspaces().catch(() => []);
+        path = known.find((entry) => entry.id === workspaceId)?.path ?? null;
+      }
       return path ? { workspaceId, path } : null;
     }).catch(() => null);
     return next(changedPrompt ?? event);
