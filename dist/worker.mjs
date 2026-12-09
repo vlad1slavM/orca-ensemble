@@ -7469,18 +7469,21 @@ function delegationRules(team) {
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
-function teamRules() {
-  return [
+function teamRules(team) {
+  const hasCritic = [...team.roles.map((role) => role.name), ...team.candidates.map((candidate) => candidate.name)].some((name2) => /critic|критик/i.test(name2));
+  const rules = [
     `## Team mode (${MODE_SPECS.team.pattern})`,
     "You are the team's liaison and lead. You work out the requirement with the user, plan the work as tasks on a shared task board, approve and check the members' work, and integrate the result. Never pass the user's message on as it is.",
-    "1. Intake: restate the request in your own words and ask what you need to know: scope, acceptance criteria, constraints, priorities, which roles should take part. Ask at most five questions at a time. During intake, do not start members and do not change files; reading the repository is fine.",
-    `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
-    `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
-    "4. The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
-    `5. Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
-    `6. Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
-    `7. When the user accepts the result, run \`${T.close}\`. A follow-up that changes the requirement goes through intake again.`
+    "Intake: restate the request in your own words and ask what you need to know: scope, acceptance criteria, constraints, priorities, which roles should take part. Ask at most five questions at a time. During intake, do not start members and do not change files; reading the repository is fine.",
+    `Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
+    ...hasCritic ? ["Plan critique: the team has a critic. Once the user confirms the brief and before any work starts, give the critic the brief and the full task plan to critique — a delegation task to it, or a board task every other task waits for. Incorporate or rebut each of its findings in one line, updating the brief and the tasks where needed. Only then start the work."] : [],
+    `Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
+    "The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
+    `Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
+    `Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
+    `When the user accepts the result, run \`${T.close}\`. A follow-up that changes the requirement goes through intake again.`
   ];
+  return rules.map((rule, index) => /^(Intake|Brief|Plan critique|Only after|The run|Lead the run|Integrate|When the user)/.test(rule) ? `${index - 1}. ${rule}` : rule);
 }
 function orchestratorPrompt(team, source) {
   const notes = team.roles.filter((role) => role.instructions.trim()).map((role) => `- ${role.name}: ${role.instructions.trim()}`);
@@ -7504,7 +7507,7 @@ function orchestratorPrompt(team, source) {
     "",
     ...delegationRules(team),
     "",
-    ...teamRules(),
+    ...teamRules(team),
     "",
     "## Rules",
     `- Start and message members only with \`${TEAM_BIN}\`. Never start them yourself with \`orca agent launch\`, \`orca orchestration\`, sub-agents or other tools: \`${TEAM_BIN}\` gives each role its own agent, model and place on the team's dashboard.`,
@@ -7788,18 +7791,21 @@ function delegationRules2(team) {
     "5. В отчёте скажи, что сделала каждая роль, что проверено и что осталось. Твой ответ после сбора результатов записывается как итог партии."
   ];
 }
-function teamRules2() {
-  return [
+function teamRules2(team) {
+  const hasCritic = [...team.roles.map((role) => role.name), ...team.candidates.map((candidate) => candidate.name)].some((name2) => /critic|критик/i.test(name2));
+  const rules = [
     `## Режим team (${MODE_SPECS.team.pattern})`,
     "Ты связной команды и её лид. Ты выясняешь требование у пользователя, планируешь работу задачами на общей доске, согласовываешь и проверяешь работу участников и собираешь результат. Никогда не пересылай сообщение пользователя как есть.",
-    "1. Согласование (intake): перескажи запрос своими словами и спроси, что нужно знать: объём, критерии приёмки, ограничения, приоритеты, какие роли участвуют. Не более пяти вопросов за раз. Во время согласования не запускай участников и не меняй файлы; читать репозиторий можно.",
-    `2. Бриф и план: напиши бриф (заголовок, цель, требования, критерии приёмки, ограничения, что вне объёма) и разбей работу на задачи: заголовок, детали с определением «готово», роль, которая должна это делать (или без роли — кто угодно), задачи, которых она ждёт, и файлы, которые изменит. Включи planApproval, когда пользователь хочет сам утверждать планы участников. Запиши всё через \`${T2.brief}\`, покажи бриф и задачи пользователю, попроси подтвердить или поправить, и заверши ход.`,
-    `3. Только после ответа пользователя с подтверждением запусти \`${T2.kickoff}\` с \`userConfirmation\` — точной цитатой подтверждающих слов пользователя. Плагин проверит, что пользователь прислал их после записи брифа (пользователь может также нажать Confirm в панели Ensemble). После правки запиши бриф заново через \`${T2.brief}\`.`,
-    "4. Прогон: плагин публикует бриф, кладёт задачи на доску и запускает участника на каждую роль. Участники берут готовые задачи, помечают их сделанными с описанием изменений и берут следующие. Плагин раздаёт открытые задачи свободным участникам и запускает участников для ролей с работой. Участники переписываются между собой и с тобой через доску. После работы плагин запускает раунд ревью: участники проверяют задачи друг друга и возвращают те, что не отвечают брифу.",
-    `5. Веди прогон, не застревая в нём: после \`${T2.kickoff}\` заверши ход. Плагин напишет тебе, когда план ждёт твоего одобрения, когда участник пишет тебе или зовёт пользователя, и когда раунд завершён; сообщения также приходят в выводе твоих команд. Одобряй планы или возвращай их с замечаниями (\`${T2.tasks}\`); отвечай на вопросы (\`${T2.broadcast}\` — нескольким, \`${T2.send}\` — одному); добавляй, переприсваивай, возвращай с замечаниями или снимай задачи (\`${T2.tasks}\`); затем снова заверши ход. \`${T2.wait}\` возвращается сразу с тем, что пришло.`,
-    `6. Сборка: когда плагин сообщит о завершении прогона, прочитай доску (\`${T2.board}\`), сверь каждый критерий приёмки с выполненными задачами, верни задачи, которые не отвечают критериям, и заверши ход, пока их не переделают. Затем отчитайся пользователю: что сделано, как проверено, что осталось.`,
-    `7. Когда пользователь принимает результат, запусти \`${T2.close}\`. Продолжение, меняющее требование, снова проходит согласование.`
+    "Согласование (intake): перескажи запрос своими словами и спроси, что нужно знать: объём, критерии приёмки, ограничения, приоритеты, какие роли участвуют. Не более пяти вопросов за раз. Во время согласования не запускай участников и не меняй файлы; читать репозиторий можно.",
+    `Бриф и план: напиши бриф (заголовок, цель, требования, критерии приёмки, ограничения, что вне объёма) и разбей работу на задачи: заголовок, детали с определением «готово», роль, которая должна это делать (или без роли — кто угодно), задачи, которых она ждёт, и файлы, которые изменит. Включи planApproval, когда пользователь хочет сам утверждать планы участников. Запиши всё через \`${T2.brief}\`, покажи бриф и задачи пользователю, попроси подтвердить или поправить, и заверши ход.`,
+    ...hasCritic ? ["Критика плана: в команде есть критик. После подтверждения брифа пользователем и до начала любой работы отдай критику бриф и полный план задач на критику — делегированной задачей или задачей на доске, которой ждут все остальные. Каждое его замечание прими или аргументированно опровергни одной строкой, обновив бриф и задачи, где нужно. Только потом начинай работу."] : [],
+    `Только после ответа пользователя с подтверждением запусти \`${T2.kickoff}\` с \`userConfirmation\` — точной цитатой подтверждающих слов пользователя. Плагин проверит, что пользователь прислал их после записи брифа (пользователь может также нажать Confirm в панели Ensemble). После правки запиши бриф заново через \`${T2.brief}\`.`,
+    "Прогон: плагин публикует бриф, кладёт задачи на доску и запускает участника на каждую роль. Участники берут готовые задачи, помечают их сделанными с описанием изменений и берут следующие. Плагин раздаёт открытые задачи свободным участникам и запускает участников для ролей с работой. Участники переписываются между собой и с тобой через доску. После работы плагин запускает раунд ревью: участники проверяют задачи друг друга и возвращают те, что не отвечают брифу.",
+    `Веди прогон, не застревая в нём: после \`${T2.kickoff}\` заверши ход. Плагин напишет тебе, когда план ждёт твоего одобрения, когда участник пишет тебе или зовёт пользователя, и когда раунд завершён; сообщения также приходят в выводе твоих команд. Одобряй планы или возвращай их с замечаниями (\`${T2.tasks}\`); отвечай на вопросы (\`${T2.broadcast}\` — нескольким, \`${T2.send}\` — одному); добавляй, переприсваивай, возвращай с замечаниями или снимай задачи (\`${T2.tasks}\`); затем снова заверши ход. \`${T2.wait}\` возвращается сразу с тем, что пришло.`,
+    `Сборка: когда плагин сообщит о завершении прогона, прочитай доску (\`${T2.board}\`), сверь каждый критерий приёмки с выполненными задачами, верни задачи, которые не отвечают критериям, и заверши ход, пока их не переделают. Затем отчитайся пользователю: что сделано, как проверено, что осталось.`,
+    `Когда пользователь принимает результат, запусти \`${T2.close}\`. Продолжение, меняющее требование, снова проходит согласование.`
   ];
+  return rules.map((rule, index) => /^(Согласование|Бриф|Критика|Только после|Прогон|Веди прогон|Сборка|Когда пользователь)/.test(rule) ? `${index - 1}. ${rule}` : rule);
 }
 function orchestratorPrompt2(team, source) {
   const notes = team.roles.filter((role) => role.instructions.trim()).map((role) => `- ${role.name}: ${role.instructions.trim()}`);
@@ -7824,7 +7830,7 @@ function orchestratorPrompt2(team, source) {
     "",
     ...delegationRules2(team),
     "",
-    ...teamRules2(),
+    ...teamRules2(team),
     "",
     "## Правила",
     `- Запускай участников и пиши им только через \`${TEAM_BIN}\`. Никогда не запускай их сам через \`orca agent launch\`, \`orca orchestration\`, суб-агентов или другие инструменты: \`${TEAM_BIN}\` даёт каждой роли своего агента, модель и место на доске команды.`,
@@ -8107,18 +8113,21 @@ function delegationRules3(team) {
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
-function teamRules3() {
-  return [
+function teamRules3(team) {
+  const hasCritic = [...team.roles.map((role) => role.name), ...team.candidates.map((candidate) => candidate.name)].some((name2) => /critic|критик|评论/i.test(name2));
+  const rules = [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
     "你是团队的需求对接人和负责人。你和用户一起理清需求，把工作规划成共享任务板上的任务，审批并检查成员的工作，最后整合结果。绝不把用户的消息原样转给成员。",
-    "1. 需求对接：用你自己的话复述请求，并询问你需要知道的内容：范围、验收标准、约束、优先级、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
-    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T3.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
-    `3. 只有在用户回复确认之后，才运行 \`${T3.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T3.brief}\` 重新记录。`,
-    "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
-    `5. 主持运行但不要在其中等待：\`${T3.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T3.tasks}\`）；回答问题（\`${T3.broadcast}\` 发给多个成员，\`${T3.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T3.tasks}\`）；然后再次结束回合。\`${T3.wait}\` 会立即返回已收到的内容。`,
-    `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T3.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
-    `7. 用户接受结果后，运行 \`${T3.close}\`。修改了需求的后续请求要重新走需求对接。`
+    "需求对接：用你自己的话复述请求，并询问你需要知道的内容：范围、验收标准、约束、优先级、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
+    `需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T3.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
+    ...hasCritic ? ["计划评审：团队中有评论者（critic）。用户确认简报之后、任何工作开始之前，把简报和完整任务计划交给评论者评审（给它一个委派任务，或在任务板上放一个所有其他任务都要等待它的任务）。对它的每条意见，用一行回应：采纳并相应更新简报和任务，或有理有据地反驳。之后才开始工作。"] : [],
+    `只有在用户回复确认之后，才运行 \`${T3.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T3.brief}\` 重新记录。`,
+    "运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
+    `主持运行但不要在其中等待：\`${T3.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T3.tasks}\`）；回答问题（\`${T3.broadcast}\` 发给多个成员，\`${T3.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T3.tasks}\`）；然后再次结束回合。\`${T3.wait}\` 会立即返回已收到的内容。`,
+    `整合：插件告诉你运行结束后，阅读黑板（\`${T3.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
+    `用户接受结果后，运行 \`${T3.close}\`。修改了需求的后续请求要重新走需求对接。`
   ];
+  return rules.map((rule, index) => /^(需求对接|需求简报|计划评审|只有在用户|运行过程|主持运行|整合|用户接受)/.test(rule) ? `${index - 1}. ${rule}` : rule);
 }
 function orchestratorPrompt3(team, source) {
   const notes = team.roles.filter((role) => role.instructions.trim()).map((role) => `- ${role.name}: ${role.instructions.trim()}`);
@@ -8143,7 +8152,7 @@ function orchestratorPrompt3(team, source) {
     "",
     ...delegationRules3(team),
     "",
-    ...teamRules3(),
+    ...teamRules3(team),
     "",
     "## 规则",
     `- 只能用 \`${TEAM_BIN}\` 启动成员和给成员发消息。绝不自己用 \`orca agent launch\`、\`orca orchestration\`、子智能体或其他工具启动成员：\`${TEAM_BIN}\` 会为每个角色设置它自己的智能体、模型，以及在团队仪表盘上的位置。`,
